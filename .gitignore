@@ -1,0 +1,15 @@
+# Python / OS
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.DS_Store
+.ipynb_checkpoints/
+
+# Training artefacts & local datasets
+outputs/
+logs/
+data/
+*.pt
+*.pth
+*.ckpt
