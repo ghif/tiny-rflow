@@ -11,32 +11,32 @@ tags:
 summary: "How visual generative AI moved from curved diffusion SDEs to straight-line ODEs, the math behind Rectified Flow and Reflow, and a practical class-conditioned PyTorch implementation for MNIST, SVHN, and CIFAR-10 running on Colab CLI and Cloud TPUs via TorchTPU."
 ---
 
-Modern image and video generators—from Stable Diffusion 3 to Flux—no longer sample by reversing a noisy stochastic differential equation over fifty steps. They integrate a deterministic ordinary differential equation along paths engineered to be as close to straight lines as possible. That shift is **Rectified Flow** [4], and the difference between a curved diffusion trajectory and a straight one is the difference between needing 50 function evaluations and getting sharp samples in 4 to 10—or even a single step with distilled Reflow models like InstaFlow [9].
+Modern image and video generators—from Stable Diffusion 3 to Flux—no longer sample by reversing a noisy stochastic differential equation over fifty steps. They integrate a deterministic ordinary differential equation along paths engineered to be as close to straight lines as possible. That shift is **Rectified Flow** [4], and the payoff is practical: fewer solver steps. Where a curved diffusion trajectory needs 20 to 50 evaluations to avoid discretization drift, a straightened flow produces sharp samples in 4 to 10 steps—or even a single step after Reflow distillation, as in InstaFlow [9].
 
 ![One-step text-to-image generation of a ginger tabby cat using InstaFlow-0.9B](images/instaflow_sample.png)
 
 *Figure 1: One-step text-to-image generation from a ginger-cat portrait prompt using InstaFlow-0.9B (Rectified Flow, 1 NFE, 0.09s on an A100). Source: Liu et al. (`gnobitab/InstaFlow`) [9].*
 
-Below, I trace how visual generative AI arrived at Rectified Flow, derive the flow-matching and Reflow mechanics from first principles, and walk through a static-shape PyTorch implementation for MNIST, SVHN, and CIFAR-10 that runs locally on CPU/MPS and scales to Google Cloud TPUs via **TorchTPU** (`torch_tpu`) and the **Google Colab CLI**.
+This post derives Rectified Flow and Reflow from first principles, compares them against DDPM, DDIM, and Flow Matching, and walks through a static-shape PyTorch implementation (`rflow/`) for MNIST, SVHN, and CIFAR-10 that runs locally on Apple Silicon MPS and scales to Google Cloud TPUs via **TorchTPU** (`torch_tpu`) and the **Google Colab CLI**.
 
 ---
 
 ## 1. How Visual Generative AI Arrived at Rectified Flow
 
-The path from adversarial image synthesis to straight-line flow models unfolded over six years, with each stage solving the primary bottleneck of the one before it.
+Over six years, visual generative modeling repeatedly traded one bottleneck for another—first stability for sharpness, then sampling speed for likelihood coverage—before converging on straight-line ODEs.
 
 ![Post-GAN visual generative AI timeline from 2020 to 2026](images/timeline_2020_2026.png)
 
 *Figure 2: Six-year research trajectory from GANs and VAEs through diffusion (DDPM, Score SDE, DDIM) to Flow Matching, Rectified Flow, and MeanFlow (2020–2026).*
 
-- **Pre-2020 (GANs & VAEs):** Visual generative modeling traded off sharpness against stability. **Variational Autoencoders (VAEs)** optimized a tractable likelihood lower bound, but pixel-space Gaussian decoders blurred fine detail. **Generative Adversarial Networks (GANs)** produced crisp single-step images, but suffered from mode collapse and fragile min-max training. **Autoregressive and Normalizing Flow** models offered exact likelihoods at the cost of slow sequential decoding or invertible architectural constraints.
-- **2020 (DDPM):** **Denoising Diffusion Probabilistic Models** [1] broke that impasse by replacing adversarial training with iterative Gaussian denoising across hundreds of small steps, trading single-step speed for stable training and full mode coverage.
-- **2021 (Score SDE & DDIM):** Song et al. [2] unified DDPMs and score-based models under **Score-Based Generative Modeling through SDEs**, showing that every forward noising SDE has a deterministic **Probability Flow ODE (PF-ODE)** with the exact same marginals $p_t(x)$. In parallel, **DDIM** [8] removed per-step noise injection ($\eta = 0$) to cut sampling down to ~20–50 deterministic steps. Both, however, remained tied to curved variance-preserving (VP) or variance-exploding (VE) diffusion schedules, which still force small solver steps to avoid discretization error.
-- **2022–2023 (Flow Matching & Rectified Flow):** **Flow Matching** [3] (and Stochastic Interpolants) dropped the diffusion SDE schedule altogether, showing that you can regress a velocity field directly onto any smooth conditional path between noise $X_0 \sim \pi_0$ and data $X_1 \sim \pi_1$. **Rectified Flow** [4] chose the simplest conditional path—a straight line $X_t = (1 - t) X_0 + t X_1$—and introduced **Reflow** to straighten the learned ODE trajectories for few-step and 1-step sampling.
-- **2024 (InstaFlow, SD3 & Flux):** **InstaFlow** [9] demonstrated one-step text-to-image generation via Reflow distillation, while **Stable Diffusion 3** [5] and **Flux** scaled Rectified Flow with Multimodal Diffusion Transformers (MMDiT) and logit-normal timestep sampling, making it the default objective for frontier image synthesis.
-- **2025–2026 (Video Flows & MeanFlow):** Flow matching expanded into large-scale video synthesis (such as **Wan2.1**), while **MeanFlow** and **Rectified MeanFlow** moved beyond instantaneous velocity $v_\theta(X_t, t)$ to predict interval-average velocity—enabling native one-step generation without heavy multi-stage distillation.
+- **Pre-2020 (GANs & VAEs):** Early deep generative models split along a sharpness–stability divide. **VAEs** optimized a tractable likelihood lower bound, but pixel-space Gaussian decoders blurred fine texture. **GANs** generated crisp images in a single forward pass at the cost of mode collapse and fragile adversarial training, while **Autoregressive** and **Normalizing Flow** models traded slow sequential decoding or invertible architectural constraints for exact likelihoods.
+- **2020 (DDPM):** **Denoising Diffusion Probabilistic Models** [1] broke that trade-off by replacing adversarial games with iterative Gaussian denoising, gaining stable training and full mode coverage at the price of hundreds of sequential denoising steps.
+- **2021 (Score SDE & DDIM):** Song et al. [2] unified DDPMs and score-based models through stochastic differential equations, proving that every forward noising SDE shares its marginals $p_t(x)$ with a deterministic **Probability Flow ODE (PF-ODE)**. In parallel, **DDIM** [8] set per-step noise to zero ($\eta = 0$) to sample deterministically in ~20–50 steps. Both still integrated along curved variance-preserving (VP) or variance-exploding (VE) diffusion schedules, which limit step sizes.
+- **2022–2023 (Flow Matching & Rectified Flow):** **Flow Matching** [3] (alongside Stochastic Interpolants) removed the diffusion SDE schedule altogether by regressing a velocity field onto any smooth conditional path between noise $X_0 \sim \pi_0$ and data $X_1 \sim \pi_1$. **Rectified Flow** [4] picked the simplest possible path—a straight line $X_t = (1 - t) X_0 + t X_1$—and introduced **Reflow** to straighten the learned trajectories for few-step and 1-step generation.
+- **2024 (InstaFlow, SD3 & Flux):** **InstaFlow** [9] scaled Reflow distillation to single-step text-to-image synthesis, while **Stable Diffusion 3** [5] and **Flux** paired Rectified Flow with Multimodal Diffusion Transformers (MMDiT) and logit-normal timestep sampling, establishing it as the standard training objective for frontier image models.
+- **2025–2026 (Video Flows & MeanFlow):** Flow matching extended into large-scale video synthesis (such as **Wan2.1**), while **MeanFlow** and **Rectified MeanFlow** moved from predicting instantaneous velocity $v_\theta(X_t, t)$ to interval-average velocity—enabling native one-step generation without multi-stage distillation.
 
-To see why straight paths and Reflow solve the sampling bottleneck of earlier diffusion models, we first need the four mathematical building blocks of any continuous-time flow model.
+Understanding why straight paths remove the sampling bottleneck starts with four mathematical objects shared by every continuous-time flow model.
 
 ---
 
@@ -70,7 +70,7 @@ As particles $X_0 \sim \pi_0$ move under the flow $\psi_t$, the induced probabil
 
 $$\frac{\partial p_t(x)}{\partial t} + \nabla \cdot \big(p_t(x)\, v(x, t)\big) = 0$$
 
-Classical **Continuous Normalizing Flows (CNFs)** trained $v_\theta$ by maximum likelihood, which required integrating the ODE and estimating $\nabla \cdot v_\theta$ at every training step—too expensive for high-resolution images. **Flow Matching** [3] and **Rectified Flow** [4] avoid ODE simulation during training altogether: you specify a simple reference trajectory $X_t$ between $(X_0, X_1)$ in closed form, and regress $v_\theta(X_t, t)$ directly onto its time derivative $\frac{d X_t}{dt}$.
+Classical **Continuous Normalizing Flows (CNFs)** trained $v_\theta$ by maximum likelihood, which required integrating the ODE and estimating $\nabla \cdot v_\theta$ at every training step—too expensive for high-dimensional images. **Flow Matching** [3] and **Rectified Flow** [4] bypass ODE simulation during training altogether: fix a simple reference path $X_t$ between $(X_0, X_1)$ in closed form, and regress $v_\theta(X_t, t)$ directly onto its time derivative $\frac{d X_t}{dt}$.
 
 ### Linear Interpolation and Velocity Field
 
@@ -122,7 +122,7 @@ $$u \sim \mathcal{N}(0, 1), \qquad t = \sigma(u) = \frac{1}{1 + e^{-u}}$$
 
 ## 3. Rectified Flow Algorithms vs. Diffusion and Flow Matching
 
-With the math in place, we can put the complete **training**, **sampling**, and **Reflow** algorithms side by side and see where Rectified Flow diverges from DDPM, DDIM, and general Flow Matching.
+Putting the complete **training**, **sampling**, and **Reflow** loops side by side shows how little machinery Rectified Flow needs compared to DDPM, DDIM, and general Flow Matching.
 
 ### Algorithm 1: 1-Rectified Flow Training
 
@@ -198,25 +198,25 @@ Three algorithmic differences explain why Rectified Flow is simpler to implement
 
 ## 4. Practical PyTorch + TorchTPU Implementation (MNIST, SVHN & CIFAR-10)
 
-Turning Algorithms 1–3 into a runnable codebase (`rflow/`) for **MNIST**, **SVHN**, and **CIFAR-10** ($32 \times 32$ RGB—with MNIST resized and expanded to 3 channels so one model handles all three datasets unchanged) requires one practical extension—conditioning on class labels—and two engineering constraints for TPU execution:
+Implementing Algorithms 1–3 for **MNIST**, **SVHN**, and **CIFAR-10** ($32 \times 32$ RGB—with MNIST resized and expanded to 3 channels so one model handles all three datasets unchanged) adds class conditioning and two engineering constraints for TPU execution:
 
 - **One codebase across devices**: `rflow/device.py` resolves `cpu`, `mps`, `cuda`, or `tpu` (`torch_tpu`), using standard PyTorch ops without `torch_xla` boilerplate (`xm.mark_step()`).
 - **Static shapes and `bfloat16` readiness**: `train.py` uses `drop_last=True` on every `DataLoader` so batch dimensions never change, preventing XLA/StableHLO graph recompilation under `torch.compile(model, backend="tpu")`.
 
-### Adding Class Conditioning and CFG for Practice
+### Adding Class Conditioning and CFG
 
-Real-world visual generators rarely sample unconditionally—you usually want to control *what* gets generated (a specific digit `0–9` in MNIST or SVHN, a class in CIFAR-10, or a text prompt in SD3). Extending Rectified Flow to a class-conditional velocity field $v_\theta(X_t, t, y)$ takes two small additions:
+To control *what* gets generated (a specific digit `0–9` in MNIST or SVHN, or an object class in CIFAR-10), we condition the velocity field $v_\theta(X_t, t, y)$ using two additions:
 
-1. **Condition dropout during training**: With probability $p_{\text{uncond}}$ (e.g. `0.1`), replace the class label $y$ with a learned null token $\varnothing$. One network learns both $v_\theta(X_t, t, y)$ and $v_\theta(X_t, t, \varnothing)$.
+1. **Condition dropout during training**: With probability $p_{\text{uncond}}$ (e.g. `0.1`), replace the class label $y$ with a learned null token $\varnothing$, so one network learns both $v_\theta(X_t, t, y)$ and $v_\theta(X_t, t, \varnothing)$.
 2. **Classifier-Free Guidance (CFG)** [6] at sampling time: At each ODE step with guidance scale $w \ge 1$, extrapolate the velocity away from the unconditional baseline:
 
 $$\tilde{v}_\theta(X_t, t, y) = v_\theta(X_t, t, \varnothing) + w \cdot \left( v_\theta(X_t, t, y) - v_\theta(X_t, t, \varnothing) \right)$$
 
-For Reflow, we simply generate coupled triples $(Z_0, \hat{Z}_1, y)$ from the guided 1-RF teacher and pass $y$ into the 2-RF training loop.
+For Reflow, we generate coupled triples $(Z_0, \hat{Z}_1, y)$ from the guided 1-RF teacher and pass $y$ into the 2-RF training loop.
 
 ### Conditional U-Net (`rflow/model.py`)
 
-`TimeUNet` (~`9.06M` parameters at `base_channels=64`) is a self-contained, 3-stage residual U-Net built specifically for $32\times 32 \times 3$ images. Keeping every tensor shape static across batches avoids external `diffusers` dependencies and prevents XLA/TorchTPU graph recompilation.
+`TimeUNet` (~`9.06M` parameters at `base_channels=64`) is a self-contained, 3-stage residual U-Net built for $32\times 32 \times 3$ images. Keeping every tensor shape static across batches avoids external `diffusers` dependencies and prevents XLA/TorchTPU graph recompilation.
 
 > **Why a U-Net + ResNet instead of a Transformer (DiT)?** Although frontier systems like SD3 and Flux use Diffusion Transformers (MMDiT), `tiny-rflow` operates directly in $32\times 32$ pixel space on small datasets (`50k–73k` images). At this scale, convolutional `ResBlock`s and U-Net skip connections (`32×32 → 16×16 → 8×8`) provide strong spatial inductive bias—local edge/texture sharing, translation equivariance, and direct high-frequency detail preservation—so a `9.06M`-parameter model converges cleanly in 20–50 epochs even on a laptop (MPS). By placing `SelfAttention2d` only at the $8\times 8$ bottleneck (`64` tokens), we still get global context without paying quadratic attention cost over `1,024` pixel tokens or needing patchify/unpatchify layers, 2D positional encodings, or large-scale pretraining. Transformers become the better fit when scaling to high-resolution VAE latents (`256×256+`), text cross-attention, and larger compute budgets.
 
@@ -360,15 +360,11 @@ python3 sample.py --checkpoint outputs/cifar10/ckpt_1rf.pt --device tpu --dtype 
 python3 sample.py --checkpoint outputs/cifar10/ckpt_2rf.pt --device tpu --dtype bf16 --cfg-scale 2.0 --out outputs/cifar10/nfe_2rf.png
 ```
 
-To verify the pipeline end-to-end before launching TPU jobs, I ran two local Apple Silicon MPS experiments: **MNIST** (clean, centered handwritten digits) and **SVHN** (cluttered RGB street-view house numbers).
-
 ---
 
 ## 6. Benchmarks & Sample Quality
 
-### Local Apple Silicon MPS Runs (MNIST & SVHN)
-
-Both datasets used the exact same `TimeUNet` (`base_channels=64`, `9.06M` parameters, `batch_size=128`, `fp32`, `lr=2e-4`, `t_sampling=logit_normal`, `cond_drop_prob=0.1`, `cfg_scale=2.0`) locally on Apple Silicon MPS: `20` epochs (`9,360` steps) for MNIST and `30` epochs (`17,160` steps) for SVHN.
+To verify the pipeline end-to-end before running the TPU sweeps, I ran two local Apple Silicon MPS experiments—**MNIST** (clean, centered handwritten digits) and **SVHN** (cluttered RGB street-view house numbers)—using the same `TimeUNet` (`base_channels=64`, `9.06M` parameters, `batch_size=128`, `fp32`, `lr=2e-4`, `t_sampling=logit_normal`, `cond_drop_prob=0.1`, `cfg_scale=2.0`): `20` epochs (`9,360` steps) for MNIST and `30` epochs (`17,160` steps) for SVHN.
 
 | Dataset | Stage | Hardware | Precision | Batch Size | Time / Epoch | Total Time | Best Loss |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -421,15 +417,11 @@ Comparing step budgets (`1, 4, 10, 25, 50` Euler steps) on SVHN shows the contra
 
 *Figure 10: Animated comparison of SVHN 1-Rectified Flow samples across `1, 4, 10, 25, 50` Euler steps for digits `0–9` (`cfg_scale=2.0`).*
 
-At **1 step**, SVHN outputs are still grainy (unlike MNIST's already-readable digits), because cluttered RGB backgrounds introduce more trajectory curvature. By **4 steps**, every SVHN digit is legible with clean contrast, and **10 to 50 steps** refine edge sharpness and background texture with diminishing change beyond 10 steps.
+At **1 step**, SVHN outputs are still grainy (unlike MNIST's already-readable digits), because cluttered RGB backgrounds introduce more trajectory curvature. By **4 steps**, every SVHN digit is legible with clean contrast, and **10 to 50 steps** refine edge sharpness and background texture with diminishing returns beyond 10 steps.
+
+That contrast between MNIST and SVHN captures the practical trade-off of 1-Rectified Flow: simple distributions already straighten enough for 1-step Euler generation, whereas textured RGB scenes still carry residual curvature that takes 4–10 steps—or a second Reflow pass—to flatten.
 
 > `[TK: Run the Cloud TPU v5e1 / v6e-1 jobs for MNIST, SVHN, and CIFAR-10 (1-RF and 2-RF Reflow) to fill in the remaining TPU timings and CIFAR-10 NFE grids.]`
-
----
-
-## Conclusion
-
-Rectified Flow strips continuous-time generative modeling down to a linear interpolation and an $L_2$ velocity regression—removing diffusion noise schedules from training and turning inference into deterministic ODE integration. On Apple Silicon MPS, a single `9.06M`-parameter `TimeUNet` generates recognizable MNIST digits in **1 Euler step** (sharp by **4 steps**) and legible RGB street-view SVHN digits in **4–10 steps**, and the same static-shape PyTorch codebase is ready to scale to Cloud TPUs via `torch_tpu` and `google-colab-cli`.
 
 ---
 
