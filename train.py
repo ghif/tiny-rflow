@@ -115,12 +115,13 @@ def update_ema(
     model_params: list[torch.Tensor],
     decay: float,
 ) -> None:
+    src_params = [p.detach().to(dtype=ema_p.dtype) for ema_p, p in zip(ema_params, model_params)]
     try:
         torch._foreach_mul_(ema_params, decay)
-        torch._foreach_add_(ema_params, [p.detach() for p in model_params], alpha=1.0 - decay)
+        torch._foreach_add_(ema_params, src_params, alpha=1.0 - decay)
     except (RuntimeError, NotImplementedError):
-        for ema_p, p in zip(ema_params, model_params):
-            ema_p.mul_(decay).add_(p.detach(), alpha=1.0 - decay)
+        for ema_p, p in zip(ema_params, src_params):
+            ema_p.mul_(decay).add_(p, alpha=1.0 - decay)
 
 
 def save_sample_grid(
@@ -175,8 +176,9 @@ def main() -> None:
         ckpt = torch.load(args.reflow_from, map_location="cpu", weights_only=True)
         model.load_state_dict(ckpt["ema_state_dict"])
         print(f"Generating {args.reflow_pairs} conditional Reflow pairs from {args.reflow_from}...")
+        reflow_model = maybe_compile(model, device, args.compile)
         x0_all, x1_all, y_all = generate_reflow_pairs(
-            model,
+            reflow_model,
             num_samples=args.reflow_pairs,
             batch_size=args.batch_size,
             num_classes=args.num_classes,
@@ -197,7 +199,7 @@ def main() -> None:
         loader = build_dataloader(args, device)
         is_reflow = False
 
-    ema_model = deepcopy(model).eval()
+    ema_model = deepcopy(model).float().eval()
     ema_params = list(ema_model.parameters())
     model_params = list(model.parameters())
     train_model = maybe_compile(model, device, args.compile)
@@ -293,8 +295,9 @@ def main() -> None:
 
         if epoch % args.sample_every == 0 or epoch == args.epochs or (args.max_steps > 0 and global_step >= args.max_steps):
             grid_path = out_dir / f"samples_epoch_{epoch:03d}.png"
+            sample_model = deepcopy(ema_model).to(dtype=dtype) if (device.type == "tpu" and dtype == torch.bfloat16) else ema_model
             save_sample_grid(
-                ema_model,
+                sample_model,
                 grid_path,
                 device,
                 dtype,

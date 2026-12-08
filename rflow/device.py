@@ -78,5 +78,8 @@ def sync_device(device: torch.device) -> None:
         torch.cuda.synchronize()
     elif device.type == "mps":
         torch.mps.synchronize()
-    elif device.type == "tpu" and hasattr(torch, "tpu") and hasattr(torch.tpu, "synchronize"):
-        torch.tpu.synchronize()
+    elif device.type == "tpu":
+        if hasattr(torch, "accelerator") and hasattr(torch.accelerator, "synchronize"):
+            torch.accelerator.synchronize()
+        elif hasattr(torch, "tpu") and hasattr(torch.tpu, "synchronize"):
+            torch.tpu.synchronize()

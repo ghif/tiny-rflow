@@ -4,12 +4,12 @@ data_dir: ./data
 out_dir: ./outputs/cifar10_tpu
 
 device: tpu
-dtype: bf16
+dtype: fp32
 compile: true
 
-base_channels: 64
+base_channels: 128
 num_classes: 10
-epochs: 50
+epochs: 100
 batch_size: 128
 lr: 2.0e-4
 ema_decay: 0.999
