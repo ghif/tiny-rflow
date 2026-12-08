@@ -61,7 +61,8 @@ tiny-rflow/
 │   └── mnist_gpu.yaml     # MNIST (3x32x32) on Colab / CUDA GPU (bf16)
 ├── scripts/
 │   ├── prepare_data.py    # Download & verify SVHN or MNIST datasets
-│   ├── run_colab_tpu.sh   # Run training on Colab TPU/GPU via `colab` CLI & sync artefacts locally
+│   ├── run_cloud_tpu.sh   # Run SVHN & MNIST training + sampling on a Cloud TPU VM
+│   ├── run_colab_tpu.sh   # Run training on Colab TPU/GPU via `colab` CLI & download artefacts on finish
 │   └── run_parallel.sh    # Launch Colab TPU in background + local MPS in foreground
 ├── train.py               # Main training & 2-RF Reflow entrypoint
 ├── sample.py              # Conditional NFE comparison grid generator
@@ -119,7 +120,7 @@ Training prints step/epoch progress, saves checkpoints (`ckpt_1rf.pt`), sample g
 ### 3. Train on Google Colab (TPU or GPU via `colab` CLI)
 
 ```bash
-# Run SVHN on Colab TPU (v5e1) in background and sync all artefacts locally
+# Run SVHN on Colab TPU (v5e1) in background and download all artefacts on completion
 bash scripts/run_colab_tpu.sh --bg
 
 # Run MNIST on Colab TPU
@@ -133,6 +134,18 @@ To run Colab TPU in the background while running local MPS in the foreground:
 
 ```bash
 bash scripts/run_parallel.sh
+```
+
+### 3b. Train SVHN & MNIST on Google Cloud TPU VM
+
+On a GCP Cloud TPU VM (`v5e1` / `v6e1`), run both SVHN and MNIST training followed by NFE comparison sampling:
+
+```bash
+# Run in foreground
+bash scripts/run_cloud_tpu.sh
+
+# Or run detached in background (logs to logs/cloud_tpu.log)
+bash scripts/run_cloud_tpu.sh --bg
 ```
 
 ### 4. Sample & Compare NFE Steps

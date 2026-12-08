@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Run Conditional Rectified Flow SVHN training on Google Colab TPU via `colab` CLI,
-# syncing all artefacts (checkpoints, samples, CSVs, plots, logs) back to local disk.
+# Run Conditional Rectified Flow training on Google Colab TPU/GPU via `colab` CLI,
+# downloading all artefacts (checkpoints, samples, CSVs, plots, logs) after training finishes.
 #
 # Usage:
 #   bash scripts/run_colab_tpu.sh [--bg] [extra train.py args, e.g. --epochs 10]
@@ -13,7 +13,7 @@ set -euo pipefail
 #   COLAB_GPU       If set (e.g. L4, T4, A100), provision GPU instead of TPU
 #   COLAB_CONFIG    Config YAML path relative to repo root (default: configs/svhn_tpu.yaml)
 #   LOCAL_OUT       Local artefact directory (default: ./outputs/<COLAB_SESSION>)
-#   SYNC_INTERVAL   Seconds between artefact syncs (default: 60)
+#   POLL_INTERVAL   Seconds between completion status checks (default: 60)
 #   STOP_ON_FINISH  1 to stop Colab session after final sync, 0 to keep (default: 1)
 
 SESSION="${COLAB_SESSION:-rflow-tpu}"
@@ -21,7 +21,7 @@ TPU_TYPE="${COLAB_TPU:-v5e1}"
 GPU_TYPE="${COLAB_GPU:-}"
 CONFIG="${COLAB_CONFIG:-configs/svhn_tpu.yaml}"
 LOCAL_OUT="${LOCAL_OUT:-./outputs/${SESSION}}"
-SYNC_INTERVAL="${SYNC_INTERVAL:-60}"
+POLL_INTERVAL="${POLL_INTERVAL:-${SYNC_INTERVAL:-60}}"
 STOP_ON_FINISH="${STOP_ON_FINISH:-1}"
 REMOTE_DIR="/content/rflow"
 BUNDLE="/tmp/rflow_colab_${SESSION}.tar.gz"
@@ -108,10 +108,10 @@ with open("${REMOTE_DIR}/train.pid", "w") as f:
 print(f"Remote training started (pid={proc.pid})", flush=True)
 PY
 
-echo "[5/5] Syncing artefacts every ${SYNC_INTERVAL}s to ${LOCAL_OUT}..."
+echo "[5/5] Waiting for remote training to finish (polling every ${POLL_INTERVAL}s)..."
 while true; do
-  sleep "${SYNC_INTERVAL}"
-  STATUS="$(colab exec -s "${SESSION}" --timeout 60 <<PY
+  sleep "${POLL_INTERVAL}"
+  STATUS="$(colab exec -s "${SESSION}" --timeout 60 <<PY || echo "POLL_ERROR"
 import os
 pid_file = "${REMOTE_DIR}/train.pid"
 exit_file = "${REMOTE_DIR}/train.exit"
@@ -125,14 +125,23 @@ else:
     print("DONE:missing")
 PY
 )"
-  sync_artefacts || true
   if [[ "${STATUS}" == DONE:* ]]; then
     EXIT_CODE="${STATUS#DONE:}"
-    echo "Remote training finished (exit=${EXIT_CODE}). Final artefacts synced to ${LOCAL_OUT}."
+    echo "Remote training finished (exit=${EXIT_CODE})."
     break
+  elif [[ "${STATUS}" == "POLL_ERROR" ]]; then
+    echo "[$(date +%H:%M:%S)] Status check failed transiently; retrying in ${POLL_INTERVAL}s..."
+  else
+    echo "[$(date +%H:%M:%S)] Remote training still running..."
   fi
-  echo "[$(date +%H:%M:%S)] Remote training still running; synced latest artefacts to ${LOCAL_OUT}."
 done
+
+echo "Downloading final artefacts to ${LOCAL_OUT}..."
+if ! sync_artefacts; then
+  echo "ERROR: Final artefact download failed. Keeping Colab session '${SESSION}' alive for manual recovery." >&2
+  exit 1
+fi
+echo "Final artefacts downloaded to ${LOCAL_OUT}."
 
 if [[ "${STOP_ON_FINISH}" == "1" ]]; then
   echo "Stopping Colab session '${SESSION}'..."
