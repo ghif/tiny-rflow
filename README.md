@@ -176,9 +176,9 @@ python sample.py \
 python plot.py --metrics outputs/svhn_mps/svhn/metrics.csv
 ```
 
-### 6. 2-Rectified Flow (Reflow)
+### 6. 2-Rectified Flow (Reflow) *(Optional)*
 
-Generate coupled $(X_0, \hat{X}_1, y)$ pairs from a trained 1-RF checkpoint and train a straighter 2-RF model:
+Optionally straighten a trained 1-RF model's trajectories for 1–4 step sampling by generating coupled $(X_0, \hat{X}_1, y)$ pairs and fine-tuning into a 2-RF model (Stage 1 `1-RF` alone already samples well in 4–10 steps):
 
 ```bash
 python train.py \
