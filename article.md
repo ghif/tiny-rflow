@@ -372,8 +372,8 @@ To verify the pipeline end-to-end before running the TPU sweeps, I ran two local
 | SVHN | 1-RF (30 ep) | Apple Silicon (MPS) | `fp32` | 128 | 220.32s (avg `333.3` img/s) | 110.16 min (`6,609.48s`) | `0.05527` (ep 30) |
 | MNIST | 1-RF (30 ep) | Cloud TPU `v5e1` (`torch_tpu`) | `bf16` | 128 | `[TK]` | `[TK]` | `[TK]` |
 | SVHN | 1-RF (30 ep) | Cloud TPU `v5e1` (`torch_tpu`) | `bf16` | 128 | `[TK]` | `[TK]` | `[TK]` |
-| CIFAR-10 | 1-RF (50 ep) | Cloud TPU `v5e1` (`torch_tpu`) | `bf16` | 128 | `[TK]` | `[TK]` | `[TK]` |
-| CIFAR-10 | 2-RF Reflow (30 ep) | Cloud TPU `v5e1` (`torch_tpu`) | `bf16` | 128 | `[TK]` | `[TK]` | `[TK]` |
+| CIFAR-10 | 1-RF (100 ep, `36.21M`) | Cloud TPU (`torch_tpu`) | `fp32` + `compile` | 128 | 8.15s steady (`6,121.9` img/s) | 14.62 min (`877.41s`) | `0.13721` (ep 99) |
+| CIFAR-10 | 2-RF Reflow (50 ep) | Cloud TPU (`torch_tpu`) | `fp32` + `compile` | 128 | 8.03s steady (`6,221.1` img/s) | 7.69 min (`461.13s`) | `0.00162` (ep 46) |
 
 ### MNIST: Fast Convergence and 1-Step Legibility
 
@@ -421,7 +421,38 @@ At **1 step**, SVHN outputs are still grainy (unlike MNIST's already-readable di
 
 That contrast between MNIST and SVHN captures the practical trade-off of 1-Rectified Flow: simple distributions already straighten enough for 1-step Euler generation, whereas textured RGB scenes still carry residual curvature that takes 4–10 steps—or a second Reflow pass—to flatten.
 
-> `[TK: Run the Cloud TPU v5e1 / v6e-1 jobs for MNIST, SVHN, and CIFAR-10 (1-RF and 2-RF Reflow) to fill in the remaining TPU timings and CIFAR-10 NFE grids.]`
+### CIFAR-10 on TPU: Precision Strategy, Convergence, and 2-RF Reflow
+
+Scaling from MNIST and SVHN to **CIFAR-10** (`50,000` natural RGB images across 10 diverse object classes) on Cloud TPU (`torch_tpu` + `torch.compile`) exposed an important numerical subtlety in `bfloat16` training:
+
+- **Why pure `bfloat16` weights stalled EMA convergence:** Casting both `model` and `ema_model` to `bfloat16` (`7` mantissa bits, $\epsilon \approx 2^{-7} \approx 0.0078$) caused `update_ema` (`0.999 * ema + 0.001 * model`) and `AdamW` steps (`lr=2e-4`) to underflow. Even as the training loss dropped to `0.14824`, `ema_state_dict` remained stuck near random initialization and generated static noise (`std=0.866`).
+- **Why naive `FP32 + autocast` hit a compiler mismatch:** Keeping `model` in `float32` while enabling `torch.autocast("tpu", torch.bfloat16)` under `torch.compile(backend="tpu")` triggered a `GroupNorm`/`Conv2d` dtype mismatch during FX-to-MLIR lowering (`expected input and weight to have the same dtype, got float32 and bfloat16`).
+- **Strategy applied:**
+  1. **Generic FP32 EMA (`train.py`):** Keep `ema_model` in `float32` (`deepcopy(model).float().eval()`) and cast source parameters inside `update_ema`, eliminating EMA underflow without breaking `bf16` configs for SVHN or MNIST.
+  2. **FP32 compute + capacity for CIFAR-10 (`configs/cifar10_tpu.yaml`):** Use `dtype: fp32` with `compile: true`, widen `TimeUNet` to `base_channels: 128` (`36.21M` parameters), and train for `100` epochs (`39,000` steps).
+  3. **Compiled Reflow & framework sync (`rflow/device.py`, `train.py`):** Use `torch.accelerator.synchronize()` for TPU timing and pass `maybe_compile(model, device, args.compile)` into `generate_reflow_pairs` so `50,000`-pair generation (`50` Heun steps) runs XLA-compiled.
+
+With this setup, **1-RF CIFAR-10 training** completed 100 epochs in **14.62 minutes** (`877.41s` total; `70.08s` in epoch 1 including XLA compilation, then `8.15s/epoch` steady state at `6,045–6,324` samples/sec with a `99.9%` compilation cache hit rate), reaching a best loss of `0.13721` at epoch 99 (`0.13757` at epoch 100).
+
+![CIFAR-10 1-Rectified Flow training loss and TPU throughput over 100 epochs](images/cifar10_tpu_loss.png)
+
+*Figure 11: CIFAR-10 1-Rectified Flow training loss (left) and TorchTPU throughput / epoch duration (right) across 100 epochs (`base_channels=128`, `batch_size=128`, `fp32`, `compile=true`).*
+
+![CIFAR-10 1-Rectified Flow class-conditioned samples at epoch 100](images/cifar10_tpu_samples_epoch100.png)
+
+*Figure 12: CIFAR-10 1-Rectified Flow class-conditioned samples at epoch 100 (`20` Euler steps, `cfg_scale=2.0`). Columns correspond to classes `0–9` (airplane, automobile, bird, cat, deer, dog, frog, horse, ship, truck).*
+
+Running **2-RF Reflow** for 50 epochs on `50,000` coupled $(X_0, \hat{X}_1, y)$ pairs (`50` Heun steps from the epoch-100 1-RF EMA checkpoint) converged to a velocity MSE loss of `0.00162` in **7.69 minutes** (`461.13s` training time; `8.03s/epoch` steady state at `6,221.1` samples/sec). Comparing Euler NFE sweeps (`1, 4, 10, 25, 50` steps, `cfg_scale=2.0`) directly demonstrates the trajectory straightening from Reflow:
+
+![CIFAR-10 1-RF NFE comparison across 1, 4, 10, 25, and 50 Euler steps](images/cifar10_tpu_1rf_nfe.png)
+
+*Figure 13: CIFAR-10 **1-RF** NFE comparison across `1, 4, 10, 25, 50` Euler steps (`0.002s` to `0.028s` on TPU). 1-step outputs are blurry, while 4–50 steps produce crisp object structure.*
+
+![CIFAR-10 2-RF Reflow NFE comparison across 1, 4, 10, 25, and 50 Euler steps](images/cifar10_tpu_2rf_nfe.png)
+
+*Figure 14: CIFAR-10 **2-RF Reflow** NFE comparison across `1, 4, 10, 25, 50` Euler steps (`0.002s` to `0.028s` on TPU). Straightened trajectories yield recognizable objects in **1 Euler step** and near-converged quality by **4 steps**.*
+
+> `[TK: Fill in the remaining Cloud TPU v5e1 / v6e-1 table rows for MNIST and SVHN.]`
 
 ---
 
