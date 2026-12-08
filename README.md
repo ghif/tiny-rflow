@@ -58,7 +58,9 @@ tiny-rflow/
 │   ├── svhn_tpu.yaml      # SVHN on Google Cloud / Colab TPU (bf16 + torch.compile)
 │   ├── mnist_mps.yaml     # MNIST (3x32x32) on local Apple Silicon MPS (fp32)
 │   ├── mnist_tpu.yaml     # MNIST (3x32x32) on Google Cloud / Colab TPU (bf16 + torch.compile)
-│   └── mnist_gpu.yaml     # MNIST (3x32x32) on Colab / CUDA GPU (bf16)
+│   ├── mnist_gpu.yaml     # MNIST (3x32x32) on Colab / CUDA GPU (bf16)
+│   ├── cifar10_mps.yaml   # CIFAR-10 on local Apple Silicon MPS (fp32)
+│   └── cifar10_tpu.yaml   # CIFAR-10 on Google Cloud / Colab TPU (bf16 + torch.compile)
 ├── scripts/
 │   ├── prepare_data.py    # Download & verify SVHN or MNIST datasets
 │   ├── run_cloud_tpu.sh   # Run SVHN & MNIST training + sampling on a Cloud TPU VM
@@ -97,12 +99,13 @@ Optional extras:
 
 ### 1. Prepare Datasets
 
-Download and verify SVHN or MNIST (transformed to `3×32×32`) into your data directory:
+Download and verify SVHN, MNIST (transformed to `3×32×32`), or CIFAR-10 into your data directory:
 
 ```bash
 python train.py --help  # or pre-download with scripts/prepare_data.py:
 python scripts/prepare_data.py --dataset svhn --data-dir ./data
 python scripts/prepare_data.py --dataset mnist --data-dir ./data
+python scripts/prepare_data.py --dataset cifar10 --data-dir ./data
 ```
 
 ### 2. Train Locally (Apple Silicon MPS / CUDA / CPU)
@@ -113,6 +116,9 @@ python train.py --config configs/svhn_mps.yaml
 
 # MNIST (3x32x32) on MPS
 python train.py --config configs/mnist_mps.yaml
+
+# CIFAR-10 on MPS
+python train.py --config configs/cifar10_mps.yaml
 ```
 
 Training prints step/epoch progress, saves checkpoints (`ckpt_1rf.pt`), sample grids (`samples_epoch_*.png`), CSV logs (`metrics.csv`, `step_metrics.csv`), and `loss_curve.png` under `outputs/`.
@@ -125,6 +131,9 @@ bash scripts/run_colab_tpu.sh --bg
 
 # Run MNIST on Colab TPU
 COLAB_CONFIG=configs/mnist_tpu.yaml COLAB_SESSION=rflow-mnist-tpu bash scripts/run_colab_tpu.sh --bg
+
+# Run CIFAR-10 on Colab TPU
+COLAB_CONFIG=configs/cifar10_tpu.yaml COLAB_SESSION=rflow-cifar10-tpu bash scripts/run_colab_tpu.sh --bg
 
 # Run MNIST on Colab GPU (e.g., L4 or T4)
 COLAB_GPU=L4 COLAB_CONFIG=configs/mnist_gpu.yaml COLAB_SESSION=rflow-mnist-l4 bash scripts/run_colab_tpu.sh --bg

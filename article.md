@@ -218,6 +218,8 @@ For Reflow, we simply generate coupled triples $(Z_0, \hat{Z}_1, y)$ from the gu
 
 `TimeUNet` (~`9.06M` parameters at `base_channels=64`) is a self-contained, 3-stage residual U-Net built specifically for $32\times 32 \times 3$ images. Keeping every tensor shape static across batches avoids external `diffusers` dependencies and prevents XLA/TorchTPU graph recompilation.
 
+> **Why a U-Net + ResNet instead of a Transformer (DiT)?** Although frontier systems like SD3 and Flux use Diffusion Transformers (MMDiT), `tiny-rflow` operates directly in $32\times 32$ pixel space on small datasets (`50k–73k` images). At this scale, convolutional `ResBlock`s and U-Net skip connections (`32×32 → 16×16 → 8×8`) provide strong spatial inductive bias—local edge/texture sharing, translation equivariance, and direct high-frequency detail preservation—so a `9.06M`-parameter model converges cleanly in 20–50 epochs even on a laptop (MPS). By placing `SelfAttention2d` only at the $8\times 8$ bottleneck (`64` tokens), we still get global context without paying quadratic attention cost over `1,024` pixel tokens or needing patchify/unpatchify layers, 2D positional encodings, or large-scale pretraining. Transformers become the better fit when scaling to high-resolution VAE latents (`256×256+`), text cross-attention, and larger compute budgets.
+
 ![TimeUNet U-shaped architecture diagram](images/time_unet.png)
 
 *Figure 4: `TimeUNet` architecture (`9.06M` parameters at `base_channels=64`), showing the U-shaped encoder–bottleneck–decoder spatial hierarchy (`32×32 → 16×16 → 8×8`), horizontal skip connections, and `(t, y)` Feature-wise Linear Modulation (FiLM) conditioning.*
