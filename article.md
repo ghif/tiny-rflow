@@ -370,8 +370,8 @@ To verify the pipeline end-to-end before running the TPU sweeps, I ran two local
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | MNIST | 1-RF (20 ep) | Apple Silicon (MPS) | `fp32` | 128 | 167.21s (avg `359.0` img/s) | 55.74 min (`3,344.26s`) | `0.04929` (ep 18) |
 | SVHN | 1-RF (30 ep) | Apple Silicon (MPS) | `fp32` | 128 | 220.32s (avg `333.3` img/s) | 110.16 min (`6,609.48s`) | `0.05527` (ep 30) |
-| MNIST | 1-RF (30 ep) | Cloud TPU `v5e1` (`torch_tpu`) | `bf16` | 128 | `[TK]` | `[TK]` | `[TK]` |
-| SVHN | 1-RF (30 ep) | Cloud TPU `v5e1` (`torch_tpu`) | `bf16` | 128 | `[TK]` | `[TK]` | `[TK]` |
+| MNIST | 1-RF (20 ep) | Cloud TPU (`torch_tpu`) | `fp32` + `compile` | 128 | 5.85s steady (`10,260.5` img/s) | 2.94 min (`176.18s`) | `0.04935` (ep 20) |
+| SVHN | 1-RF (30 ep) | Cloud TPU (`torch_tpu`) | `fp32` + `compile` | 128 | 8.41s steady (`8,832.0` img/s) | 5.17 min (`310.32s`) | `0.05543` (ep 30) |
 | CIFAR-10 | 1-RF (100 ep, `36.21M`) | Cloud TPU (`torch_tpu`) | `fp32` + `compile` | 128 | 8.15s steady (`6,121.9` img/s) | 14.62 min (`877.41s`) | `0.13721` (ep 99) |
 | CIFAR-10 | 2-RF Reflow (50 ep) | Cloud TPU (`torch_tpu`) | `fp32` + `compile` | 128 | 8.03s steady (`6,221.1` img/s) | 7.69 min (`461.13s`) | `0.00162` (ep 46) |
 
@@ -397,6 +397,12 @@ Comparing step counts on MNIST highlights how little curvature remains when the 
 
 Even at **1 Euler step**, every digit `0–9` is already recognizable, and by **4 steps** the strokes are sharp and virtually indistinguishable from 10, 25, or 50 steps.
 
+Applying the same `fp32` + `torch.compile(backend="tpu")` + FP32 EMA strategy on Cloud TPU (`configs/mnist_tpu.yaml`, `base_channels=64`, `20` epochs) reduced total MNIST training time from **55.74 minutes** on Apple Silicon MPS to **2.94 minutes** (`176.18s` total; `65.00s` in epoch 1 including XLA compilation, then `5.85s/epoch` steady state at `10,260.5` samples/sec avg, `99.9%` compilation cache hit rate), reaching `0.04935` loss at epoch 20 with identical 1-step legibility:
+
+![MNIST 1-Rectified Flow TPU NFE comparison](images/mnist_tpu_nfe.png)
+
+*Figure 7b: MNIST 1-Rectified Flow TPU NFE comparison across `1, 4, 10, 25, 50` Euler steps (`0.002s` to `0.034s` on TPU, `cfg_scale=2.0`, `fp32`, `compile=true`).*
+
 ### SVHN: Scaling to Natural Street-View Backgrounds
 
 Moving from MNIST to SVHN tests the same 1-Rectified Flow setup on natural RGB street-view house numbers with varying lighting, colors, and flanking digits. Over 30 epochs (`17,160` steps), training on Apple Silicon MPS takes **110.16 minutes** (`6,609.48s` total, averaging `220.32s` per epoch at `310.3`–`391.8` samples/sec). The velocity MSE loss drops from `0.17873` in epoch 1 to `0.07217` in epoch 2 and settles to `0.05527` at epoch 30.
@@ -418,6 +424,12 @@ Comparing step budgets (`1, 4, 10, 25, 50` Euler steps) on SVHN shows the contra
 *Figure 10: Animated comparison of SVHN 1-Rectified Flow samples across `1, 4, 10, 25, 50` Euler steps for digits `0–9` (`cfg_scale=2.0`).*
 
 At **1 step**, SVHN outputs are still grainy (unlike MNIST's already-readable digits), because cluttered RGB backgrounds introduce more trajectory curvature. By **4 steps**, every SVHN digit is legible with clean contrast, and **10 to 50 steps** refine edge sharpness and background texture with diminishing returns beyond 10 steps.
+
+Applying the same `fp32` + `torch.compile(backend="tpu")` + FP32 EMA strategy on Cloud TPU (`configs/svhn_tpu.yaml`, `base_channels=64`, `30` epochs) reduced total SVHN training time from **110.16 minutes** on Apple Silicon MPS to **5.17 minutes** (`310.32s` total; `66.36s` in epoch 1 including XLA compilation, then `8.41s/epoch` steady state at `8,832.0` samples/sec avg, `99.9%` compilation cache hit rate), reaching `0.05543` loss at epoch 30 with matching sample quality:
+
+![SVHN 1-Rectified Flow TPU training loss and NFE comparison](images/svhn_tpu_nfe.png)
+
+*Figure 10b: SVHN 1-Rectified Flow TPU NFE comparison across `1, 4, 10, 25, 50` Euler steps (`0.002s` to `0.029s` on TPU, `cfg_scale=2.0`, `fp32`, `compile=true`).*
 
 That contrast between MNIST and SVHN captures the practical trade-off of 1-Rectified Flow: simple distributions already straighten enough for 1-step Euler generation, whereas textured RGB scenes still carry residual curvature that takes 4–10 steps—or a second Reflow pass—to flatten.
 
@@ -451,8 +463,6 @@ Running **2-RF Reflow** for 50 epochs on `50,000` coupled $(X_0, \hat{X}_1, y)$ 
 ![CIFAR-10 2-RF Reflow NFE comparison across 1, 4, 10, 25, and 50 Euler steps](images/cifar10_tpu_2rf_nfe.png)
 
 *Figure 14: CIFAR-10 **2-RF Reflow** NFE comparison across `1, 4, 10, 25, 50` Euler steps (`0.002s` to `0.028s` on TPU). Straightened trajectories yield recognizable objects in **1 Euler step** and near-converged quality by **4 steps**.*
-
-> `[TK: Fill in the remaining Cloud TPU v5e1 / v6e-1 table rows for MNIST and SVHN.]`
 
 ---
 

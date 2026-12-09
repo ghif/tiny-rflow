@@ -4,7 +4,7 @@ data_dir: ./data
 out_dir: ./outputs/mnist_tpu
 
 device: tpu
-dtype: bf16
+dtype: fp32
 compile: true
 
 base_channels: 64
