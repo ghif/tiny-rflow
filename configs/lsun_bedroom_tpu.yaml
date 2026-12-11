@@ -1,0 +1,27 @@
+# TorchTPU training configuration for Unconditional Latent-Space Rectified Flow on LSUN Bedroom (256x256 -> 4x32x32)
+dataset: lsun_bedroom
+latent_path: /mnt/data/dataset/lsun_bedroom/lsun_bedroom_latents_256.pt
+vae_id: stabilityai/sd-vae-ft-mse
+out_dir: ./outputs/lsun_bedroom_tpu
+
+device: tpu
+dtype: fp32
+compile: true
+
+in_channels: 4
+base_channels: 128
+num_classes: 0
+epochs: 100
+batch_size: 128
+lr: 2.0e-4
+ema_decay: 0.999
+
+t_sampling: logit_normal
+cond_drop_prob: 0.0
+cfg_scale: 1.0
+
+num_workers: 2
+log_every: 100
+sample_every: 10
+sample_steps: 25
+seed: 42

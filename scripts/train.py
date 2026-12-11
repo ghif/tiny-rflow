@@ -32,12 +32,15 @@ def parse_args() -> argparse.Namespace:
         description="Train Conditional Rectified Flow on SVHN, MNIST, or CIFAR-10",
         parents=[pre],
     )
-    p.add_argument("--dataset", choices=["svhn", "cifar10", "mnist"], default="cifar10")
+    p.add_argument("--dataset", type=str, default="cifar10")
     p.add_argument("--data-dir", type=str, default="./data")
+    p.add_argument("--latent-path", type=str, default=None, help="Pre-encoded latent .pt path (N, C, H, W)")
+    p.add_argument("--vae-id", type=str, default=None, help="Optional HF VAE ID for decoding latent samples")
     p.add_argument("--out-dir", type=str, default="./outputs")
     p.add_argument("--device", type=str, default="auto", help="auto | tpu | cuda | mps | cpu")
     p.add_argument("--dtype", type=str, default="auto", help="auto | bf16 | fp32")
     p.add_argument("--compile", action="store_true", help="Enable torch.compile (backend='tpu' on TPU)")
+    p.add_argument("--in-channels", type=int, default=3)
     p.add_argument("--base-channels", type=int, default=64)
     p.add_argument("--num-classes", type=int, default=10)
     p.add_argument("--epochs", type=int, default=50)
@@ -55,6 +58,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--reflow-from", type=str, default=None, help="Checkpoint path for 2-RF Reflow")
     p.add_argument("--reflow-pairs", type=int, default=50000)
     p.add_argument("--reflow-steps", type=int, default=50)
+    p.add_argument("--resume", type=str, default=None, help="Checkpoint path to resume training from")
     p.add_argument("--max-steps", type=int, default=0, help="Stop after N steps (0 = full epochs)")
     p.add_argument("--synthetic", action="store_true", help="Use synthetic tensors (offline smoke test)")
     p.add_argument("--seed", type=int, default=42)
@@ -74,11 +78,29 @@ def parse_args() -> argparse.Namespace:
 def build_dataloader(args: argparse.Namespace, device: torch.device) -> DataLoader:
     if args.synthetic:
         n = max(args.batch_size * 4, 64)
-        ds = TensorDataset(
-            torch.randn(n, 3, 32, 32),
-            torch.randint(0, args.num_classes, (n,), dtype=torch.long),
+        labels = (
+            torch.randint(0, args.num_classes, (n,), dtype=torch.long)
+            if args.num_classes > 0
+            else torch.zeros(n, dtype=torch.long)
         )
+        ds = TensorDataset(torch.randn(n, args.in_channels, 32, 32), labels)
         return DataLoader(ds, batch_size=args.batch_size, shuffle=True, drop_last=True)
+
+    if args.latent_path is not None:
+        payload = torch.load(args.latent_path, map_location="cpu", weights_only=True)
+        latents = payload["latents"] if isinstance(payload, dict) else payload
+        labels = torch.zeros(len(latents), dtype=torch.long)
+        ds = TensorDataset(latents, labels)
+        return DataLoader(
+            ds,
+            batch_size=args.batch_size,
+            shuffle=True,
+            drop_last=True,
+            num_workers=args.num_workers,
+            pin_memory=(device.type == "cuda"),
+            persistent_workers=(args.num_workers > 0),
+            prefetch_factor=(2 if args.num_workers > 0 else None),
+        )
 
     tf_ops = []
     if args.dataset == "cifar10":
@@ -129,24 +151,53 @@ def update_ema(
             ema_p.mul_(decay).add_(p, alpha=1.0 - decay)
 
 
+@torch.no_grad()
+def decode_latents_if_needed(
+    imgs: torch.Tensor,
+    vae: torch.nn.Module | None,
+    batch_size: int = 16,
+) -> torch.Tensor:
+    if vae is None:
+        return ((imgs.float().clamp(-1.0, 1.0) + 1.0) * 0.5).cpu()
+    vae_device = next(vae.parameters()).device
+    decoded = []
+    latents = imgs.float() / 0.18215
+    for i in range(0, latents.shape[0], batch_size):
+        chunk = latents[i : i + batch_size].to(vae_device)
+        dec = vae.decode(chunk).sample
+        decoded.append(((dec.float().clamp(-1.0, 1.0) + 1.0) * 0.5).cpu())
+    return torch.cat(decoded, dim=0)
+
+
 def save_sample_grid(
     model: torch.nn.Module,
     out_path: Path,
     device: torch.device,
     dtype: torch.dtype,
     steps: int,
+    in_channels: int,
     num_classes: int,
     cfg_scale: float,
     seed: int = 0,
+    vae: torch.nn.Module | None = None,
 ) -> None:
-    """Save an 8x<num_classes> class-conditioned grid (each column is one class 0..9)."""
+    """Save an 8x<num_classes> class-conditioned (or 8x8 unconditional) sample grid."""
     model.eval()
     rows = 8
     gen = torch.Generator(device="cpu").manual_seed(seed)
-    z0 = torch.randn(rows * num_classes, 3, 32, 32, generator=gen).to(
+    if num_classes > 0:
+        n_samples = rows * num_classes
+        nrow = num_classes
+        y = torch.arange(num_classes, device=device, dtype=torch.long).repeat(rows)
+        eff_cfg = cfg_scale
+    else:
+        n_samples = 64
+        nrow = 8
+        y = None
+        eff_cfg = 1.0
+    z0 = torch.randn(n_samples, in_channels, 32, 32, generator=gen).to(
         device=device, dtype=dtype if device.type == "tpu" else torch.float32
     )
-    y = torch.arange(num_classes, device=device, dtype=torch.long).repeat(rows)
     with autocast_context(device, dtype):
         imgs = sample_ode(
             model,
@@ -154,11 +205,11 @@ def save_sample_grid(
             y=y,
             steps=steps,
             method="euler",
-            cfg_scale=cfg_scale,
-            null_class=num_classes,
+            cfg_scale=eff_cfg,
+            null_class=max(num_classes, 0),
         )
-    imgs = ((imgs.float().clamp(-1.0, 1.0) + 1.0) * 0.5).cpu()
-    save_image(imgs, out_path, nrow=num_classes)
+    imgs = decode_latents_if_needed(imgs, vae)
+    save_image(imgs, out_path, nrow=nrow)
 
 
 def main() -> None:
@@ -171,8 +222,17 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     print(f"Running on device={device}, dtype={dtype}, compile={args.compile}, dataset={args.dataset}")
 
+    vae = None
+    if args.vae_id is not None:
+        from diffusers import AutoencoderKL
+
+        vae = AutoencoderKL.from_pretrained(args.vae_id).to(device=device, dtype=torch.float32).eval()
+        for p in vae.parameters():
+            p.requires_grad_(False)
+        print(f"Loaded VAE decoder: {args.vae_id}")
+
     model = TimeUNet(
-        in_channels=3, base_channels=args.base_channels, num_classes=args.num_classes
+        in_channels=args.in_channels, base_channels=args.base_channels, num_classes=args.num_classes
     ).to(device=device)
     if device.type == "tpu" and dtype == torch.bfloat16:
         model = model.to(dtype=torch.bfloat16)
@@ -180,18 +240,20 @@ def main() -> None:
     if args.reflow_from is not None:
         ckpt = torch.load(args.reflow_from, map_location="cpu", weights_only=True)
         model.load_state_dict(ckpt["ema_state_dict"])
-        print(f"Generating {args.reflow_pairs} conditional Reflow pairs from {args.reflow_from}...")
+        print(f"Generating {args.reflow_pairs} Reflow pairs from {args.reflow_from}...")
         reflow_model = maybe_compile(model, device, args.compile)
         x0_all, x1_all, y_all = generate_reflow_pairs(
             reflow_model,
             num_samples=args.reflow_pairs,
             batch_size=args.batch_size,
             num_classes=args.num_classes,
+            image_shape=(args.in_channels, 32, 32),
             steps=args.reflow_steps,
             method="heun",
             cfg_scale=args.cfg_scale,
             device=device,
             dtype=dtype if device.type == "tpu" else torch.float32,
+            clamp_range=None if args.in_channels == 4 else (-1.0, 1.0),
         )
         loader = DataLoader(
             TensorDataset(x1_all, x0_all, y_all),
@@ -207,19 +269,33 @@ def main() -> None:
     ema_model = deepcopy(model).float().eval()
     ema_params = list(ema_model.parameters())
     model_params = list(model.parameters())
-    train_model = maybe_compile(model, device, args.compile)
     optimizer = torch.optim.AdamW(model_params, lr=args.lr, weight_decay=1e-4)
+
+    start_epoch = 1
+    global_step = 0
+    if args.resume is not None:
+        r_ckpt = torch.load(args.resume, map_location="cpu", weights_only=True)
+        model.load_state_dict(r_ckpt["model_state_dict"])
+        ema_model.load_state_dict(r_ckpt["ema_state_dict"])
+        if "optimizer_state_dict" in r_ckpt:
+            optimizer.load_state_dict(r_ckpt["optimizer_state_dict"])
+        start_epoch = int(r_ckpt.get("epoch", 0)) + 1
+        global_step = int(r_ckpt.get("global_step", 0))
+        print(f"Resumed from {args.resume} at epoch={start_epoch}, global_step={global_step}")
+
+    train_model = maybe_compile(model, device, args.compile)
 
     metrics_csv = out_dir / "metrics.csv"
     step_csv = out_dir / "step_metrics.csv"
-    with metrics_csv.open("w", newline="", encoding="utf-8") as mf:
-        csv.writer(mf).writerow(["epoch", "global_step", "loss", "time_s", "samples_per_sec", "lr"])
-    with step_csv.open("w", newline="", encoding="utf-8") as sf:
-        csv.writer(sf).writerow(["epoch", "global_step", "loss", "samples_per_sec"])
+    if args.resume is None or not metrics_csv.exists():
+        with metrics_csv.open("w", newline="", encoding="utf-8") as mf:
+            csv.writer(mf).writerow(["epoch", "global_step", "loss", "time_s", "samples_per_sec", "lr"])
+    if args.resume is None or not step_csv.exists():
+        with step_csv.open("w", newline="", encoding="utf-8") as sf:
+            csv.writer(sf).writerow(["epoch", "global_step", "loss", "samples_per_sec"])
 
     total_steps_per_epoch = len(loader)
-    global_step = 0
-    for epoch in range(1, args.epochs + 1):
+    for epoch in range(start_epoch, args.epochs + 1):
         model.train()
         sync_device(device)
         t_start = time.perf_counter()
@@ -236,18 +312,18 @@ def main() -> None:
                 x1, y = batch
                 x0 = None
             x1 = x1.to(device=device, dtype=dtype if device.type == "tpu" else torch.float32, non_blocking=True)
-            y = torch.as_tensor(y, device=device, dtype=torch.long)
+            y_in = None if args.num_classes <= 0 else torch.as_tensor(y, device=device, dtype=torch.long)
 
             optimizer.zero_grad(set_to_none=True)
             with autocast_context(device, dtype):
                 loss = rectified_flow_loss(
                     train_model,
                     x1,
-                    y=y,
+                    y=y_in,
                     x0=x0,
                     t_sampling=args.t_sampling,
-                    cond_drop_prob=args.cond_drop_prob,
-                    null_class=args.num_classes,
+                    cond_drop_prob=0.0 if args.num_classes <= 0 else args.cond_drop_prob,
+                    null_class=max(args.num_classes, 0),
                 )
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model_params, 1.0)
@@ -307,17 +383,21 @@ def main() -> None:
                 device,
                 dtype,
                 steps=args.sample_steps,
+                in_channels=args.in_channels,
                 num_classes=args.num_classes,
                 cfg_scale=args.cfg_scale,
                 seed=args.seed,
+                vae=vae,
             )
             ckpt_path = out_dir / ("ckpt_2rf.pt" if is_reflow else "ckpt_1rf.pt")
             torch.save(
                 {
                     "model_state_dict": model.state_dict(),
                     "ema_state_dict": ema_model.state_dict(),
+                    "optimizer_state_dict": optimizer.state_dict(),
                     "args": vars(args),
                     "epoch": epoch,
+                    "global_step": global_step,
                 },
                 ckpt_path,
             )

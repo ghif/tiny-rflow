@@ -126,8 +126,9 @@ def generate_reflow_pairs(
     cfg_scale: float = 2.0,
     device: torch.device | None = None,
     dtype: torch.dtype = torch.float32,
+    clamp_range: Tuple[float, float] | None = (-1.0, 1.0),
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Generate coupled (X_0, X_1_hat, y) triples by integrating a guided 1-RF model."""
+    """Generate coupled (X_0, X_1_hat, y) triples by integrating a guided (or unconditional) 1-RF model."""
     if device is None:
         device = next(model.parameters()).device
     model.eval()
@@ -137,16 +138,25 @@ def generate_reflow_pairs(
     while remaining > 0:
         bs = min(batch_size, remaining)
         z0 = torch.randn(bs, *image_shape, device=device, dtype=dtype)
-        y = torch.randint(0, num_classes, (bs,), device=device, dtype=torch.long)
+        if num_classes > 0:
+            y = torch.randint(0, num_classes, (bs,), device=device, dtype=torch.long)
+            y_in = y
+            eff_cfg = cfg_scale
+        else:
+            y = torch.zeros(bs, device=device, dtype=torch.long)
+            y_in = None
+            eff_cfg = 1.0
         x1_hat = sample_ode(
             model,
             z0,
-            y=y,
+            y=y_in,
             steps=steps,
             method=method,
-            cfg_scale=cfg_scale,
-            null_class=num_classes,
-        ).clamp(-1.0, 1.0)
+            cfg_scale=eff_cfg,
+            null_class=max(num_classes, 0),
+        )
+        if clamp_range is not None:
+            x1_hat = x1_hat.clamp(clamp_range[0], clamp_range[1])
         x0_chunks.append(z0.cpu())
         x1_chunks.append(x1_hat.cpu())
         y_chunks.append(y.cpu())
