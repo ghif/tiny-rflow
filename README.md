@@ -25,7 +25,9 @@ A minimal, from-scratch PyTorch implementation of **Conditional Rectified Flow**
 - **Domain-Adaptation-Ready Datasets:**
   - Supports **SVHN**, **CIFAR-10**, and **MNIST** (resized & 3-channel grayscaled to `3×32×32` to match SVHN dimensionality).
 - **Logging, Plotting & Interactive Demo:**
-  - Periodic terminal step/epoch logging, CSV metric logs (`metrics.csv`, `step_metrics.csv`), automatic `matplotlib` loss/throughput plots (`plot.py`), NFE comparison grids (`sample.py`), and a Gradio web UI (`app.py`).
+  - Periodic terminal step/epoch logging, CSV metric logs (`metrics.csv`, `step_metrics.csv`), automatic `matplotlib` loss/throughput plots (`scripts/plot.py`), NFE comparison grids (`scripts/sample.py`), and a Gradio web UI (`scripts/app.py`).
+
+New to Rectified Flow? See [GLOSSARY.md](GLOSSARY.md) for concise definitions of key terms (`1-RF`, `2-RF / Reflow`, `NFE`, `CFG`, `Euler`/`Heun`, `EMA`).
 
 ---
 
@@ -52,7 +54,8 @@ tiny-rflow/
 │   ├── __init__.py
 │   ├── device.py          # Unified CPU / MPS / CUDA / TorchTPU device, dtype & compile helpers
 │   ├── flow.py            # Rectified Flow loss, CFG velocity, Euler/Heun ODE & Reflow pairs
-│   └── model.py           # Compact static-shape TimeUNet (3x32x32)
+│   ├── model.py           # Compact static-shape TimeUNet (3x32x32)
+│   └── plotting.py        # Training loss & throughput curve plotting helpers
 ├── configs/
 │   ├── svhn_mps.yaml      # SVHN on local Apple Silicon MPS (fp32)
 │   ├── svhn_tpu.yaml      # SVHN on Google Cloud / Colab TPU (bf16 + torch.compile)
@@ -62,14 +65,15 @@ tiny-rflow/
 │   ├── cifar10_mps.yaml   # CIFAR-10 on local Apple Silicon MPS (fp32)
 │   └── cifar10_tpu.yaml   # CIFAR-10 on Google Cloud / Colab TPU (bf16 + torch.compile)
 ├── scripts/
-│   ├── prepare_data.py    # Download & verify SVHN or MNIST datasets
+│   ├── train.py           # Main training & 2-RF Reflow entrypoint
+│   ├── sample.py          # Conditional NFE comparison grid generator
+│   ├── plot.py            # Plot training loss & throughput from metrics.csv
+│   ├── app.py             # Interactive Gradio image generation app
+│   ├── prepare_data.py    # Download & verify SVHN, MNIST, or CIFAR-10 datasets
 │   ├── run_cloud_tpu.sh   # Run SVHN & MNIST training + sampling on a Cloud TPU VM
 │   ├── run_colab_tpu.sh   # Run training on Colab TPU/GPU via `colab` CLI & download artefacts on finish
 │   └── run_parallel.sh    # Launch Colab TPU in background + local MPS in foreground
-├── train.py               # Main training & 2-RF Reflow entrypoint
-├── sample.py              # Conditional NFE comparison grid generator
-├── plot.py                # Plot training loss & throughput from metrics.csv
-├── app.py                 # Interactive Gradio digit generation app
+├── GLOSSARY.md            # Domain glossary (1-RF, 2-RF, NFE, CFG, EMA, etc.)
 ├── article.md             # Deep-dive article on Rectified Flow & TorchTPU
 ├── docs/                  # Literature & research notes
 ├── images/                # Figures, training curves & animations
@@ -87,7 +91,7 @@ pip install -r requirements.txt
 ```
 
 Optional extras:
-- **Gradio demo (`app.py`):** `pip install gradio`
+- **Gradio demo (`scripts/app.py`):** included in `requirements.txt` (`gradio>=4.0.0`)
 - **Google Cloud TPU (`torch_tpu`):**
   ```bash
   pip install torch_tpu --extra-index-url https://download.pytorch.org/whl/cpu
@@ -97,12 +101,21 @@ Optional extras:
 
 ## Quickstart
 
-### 1. Prepare Datasets
+### 0. 1-Minute Smoke Test (No Dataset Download)
 
-Download and verify SVHN, MNIST (transformed to `3×32×32`), or CIFAR-10 into your data directory:
+Verify your Python environment and hardware (`--device auto` & `--dtype auto`) right away using synthetic tensors:
 
 ```bash
-python train.py --help  # or pre-download with scripts/prepare_data.py:
+python scripts/train.py --synthetic --epochs 1 --max-steps 20 --log-every 5
+```
+
+This writes a test checkpoint, sample grid, CSV logs, and `loss_curve.png` under `outputs/cifar10/`.
+
+### 1. Prepare Datasets
+
+Download and verify SVHN, MNIST (transformed to `3×32×32`), or CIFAR-10 into `./data` (or let `scripts/train.py` download automatically):
+
+```bash
 python scripts/prepare_data.py --dataset svhn --data-dir ./data
 python scripts/prepare_data.py --dataset mnist --data-dir ./data
 python scripts/prepare_data.py --dataset cifar10 --data-dir ./data
@@ -112,13 +125,16 @@ python scripts/prepare_data.py --dataset cifar10 --data-dir ./data
 
 ```bash
 # SVHN on MPS
-python train.py --config configs/svhn_mps.yaml
+python scripts/train.py --config configs/svhn_mps.yaml
 
 # MNIST (3x32x32) on MPS
-python train.py --config configs/mnist_mps.yaml
+python scripts/train.py --config configs/mnist_mps.yaml
 
 # CIFAR-10 on MPS
-python train.py --config configs/cifar10_mps.yaml
+python scripts/train.py --config configs/cifar10_mps.yaml
+
+# Or run on any detected device (CUDA / MPS / CPU) with auto precision:
+python scripts/train.py --dataset mnist --epochs 20
 ```
 
 Training prints step/epoch progress, saves checkpoints (`ckpt_1rf.pt`), sample grids (`samples_epoch_*.png`), CSV logs (`metrics.csv`, `step_metrics.csv`), and `loss_curve.png` under `outputs/`.
@@ -160,10 +176,10 @@ bash scripts/run_cloud_tpu.sh --bg
 ### 4. Sample & Compare NFE Steps
 
 ```bash
-python sample.py \
+python scripts/sample.py \
   --checkpoint outputs/svhn_mps/svhn/ckpt_1rf.pt \
   --device auto \
-  --dtype fp32 \
+  --dtype auto \
   --method euler \
   --steps 1 4 10 25 50 \
   --cfg-scale 2.0 \
@@ -173,7 +189,7 @@ python sample.py \
 ### 5. Re-plot Training Curves
 
 ```bash
-python plot.py --metrics outputs/svhn_mps/svhn/metrics.csv
+python scripts/plot.py --metrics outputs/svhn_mps/svhn/metrics.csv
 ```
 
 ### 6. 2-Rectified Flow (Reflow) *(Optional)*
@@ -181,7 +197,7 @@ python plot.py --metrics outputs/svhn_mps/svhn/metrics.csv
 Optionally straighten a trained 1-RF model's trajectories for 1–4 step sampling by generating coupled $(X_0, \hat{X}_1, y)$ pairs and fine-tuning into a 2-RF model (Stage 1 `1-RF` alone already samples well in 4–10 steps):
 
 ```bash
-python train.py \
+python scripts/train.py \
   --config configs/svhn_mps.yaml \
   --reflow-from outputs/svhn_mps/svhn/ckpt_1rf.pt \
   --reflow-pairs 50000 \
@@ -190,6 +206,11 @@ python train.py \
 
 ### 7. Interactive Gradio Demo
 
+Launch the 3-tab visualizer (**MNIST**, **SVHN**, **CIFAR-10**) with per-label `0–1` interpolation sliders. Missing local checkpoints are automatically fetched from `gs://rectified-flow/checkpoints` and cached under `outputs/gcs_cache/`:
+
 ```bash
-python app.py --checkpoint outputs/svhn_mps/svhn/ckpt_1rf.pt
+python scripts/app.py
+
+# Or override any dataset checkpoint explicitly
+python scripts/app.py --mnist-ckpt outputs/mnist_mps/mnist/ckpt_1rf.pt
 ```

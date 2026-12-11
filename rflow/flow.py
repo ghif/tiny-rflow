@@ -70,7 +70,10 @@ def _predict_velocity(
     if y is None or cfg_scale == 1.0:
         return model(x, t, y)
 
-    null_y = torch.full_like(y, null_class)
+    if y.is_floating_point():
+        null_y = torch.zeros_like(y)
+    else:
+        null_y = torch.full_like(y, null_class)
     x_cat = torch.cat([x, x], dim=0)
     t_cat = torch.cat([t, t], dim=0)
     y_cat = torch.cat([y, null_y], dim=0)

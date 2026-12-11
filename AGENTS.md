@@ -21,10 +21,13 @@ Use `torch-tpu` when working with Google Cloud TPU (`torch_tpu`), and `torch-env
 
 ## Repository Overview
 
-- `rflow/` — Core package (`device.py`, `flow.py`, `model.py`)
+- `rflow/` — Core package (`device.py`, `flow.py`, `model.py`, `plotting.py`)
 - `configs/` — YAML configs for SVHN, MNIST, and CIFAR-10 across MPS, CUDA, and TPU
-- `scripts/` — Data preparation and TPU/Colab runner scripts
-- `train.py` — Main training & 2-RF Reflow entrypoint
-- `sample.py` — Conditional NFE comparison grid generator
-- `plot.py` — Plot training loss & throughput from `metrics.csv`
-- `app.py` — Interactive Gradio demo
+- `scripts/` — All standalone entrypoints and runner scripts:
+  - `scripts/train.py` — Main training & 2-RF Reflow entrypoint
+  - `scripts/sample.py` — Conditional NFE comparison grid generator
+  - `scripts/plot.py` — Plot training loss & throughput from `metrics.csv`
+  - `scripts/app.py` — Interactive Gradio demo
+  - `scripts/prepare_data.py` — Download & verify datasets
+  - `scripts/run_cloud_tpu.sh`, `scripts/run_colab_tpu.sh`, `scripts/run_parallel.sh` — Cloud/Colab TPU & parallel runners
+- `GLOSSARY.md` — Domain glossary for Rectified Flow concepts

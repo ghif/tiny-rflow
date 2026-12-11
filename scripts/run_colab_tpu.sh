@@ -73,8 +73,8 @@ fi
 
 echo "[2/5] Packaging and uploading code to ${REMOTE_DIR}..."
 tar -czf "${BUNDLE}" \
-  rflow/__init__.py rflow/device.py rflow/flow.py rflow/model.py \
-  configs/*.yaml train.py sample.py plot.py requirements.txt
+  rflow/__init__.py rflow/device.py rflow/flow.py rflow/model.py rflow/plotting.py \
+  configs/*.yaml scripts/train.py scripts/sample.py scripts/plot.py requirements.txt
 colab upload -s "${SESSION}" "${BUNDLE}" "/content/rflow_colab_${SESSION}.tar.gz"
 rm -f "${BUNDLE}"
 
@@ -92,12 +92,12 @@ if not "${GPU_TYPE}":
 print("Colab environment ready.", flush=True)
 PY
 
-echo "[4/5] Starting detached remote training (train.py --config ${CONFIG} $*)..."
+echo "[4/5] Starting detached remote training (scripts/train.py --config ${CONFIG} $*)..."
 EXTRA_ARGS="$*"
 colab exec -s "${SESSION}" --timeout 120 <<PY
 import shlex, subprocess
 args = shlex.split("""${EXTRA_ARGS}""")
-cmd = ["python3", "-u", "train.py", "--config", "${CONFIG}"] + args
+cmd = ["python3", "-u", "scripts/train.py", "--config", "${CONFIG}"] + args
 shell_cmd = (
     "nohup " + " ".join(shlex.quote(c) for c in cmd) +
     " > ${REMOTE_DIR}/train.log 2>&1; echo \$? > ${REMOTE_DIR}/train.exit"

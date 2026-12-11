@@ -1,10 +1,15 @@
-"""Train Conditional 1-Rectified Flow (or 2-Rectified Flow via --reflow-from) on SVHN or CIFAR-10."""
+"""Train Conditional 1-Rectified Flow (or 2-Rectified Flow via --reflow-from) on SVHN, MNIST, or CIFAR-10."""
 
 import argparse
 from copy import deepcopy
 import csv
 from pathlib import Path
+import sys
 import time
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 import torch
 from torch.utils.data import DataLoader, TensorDataset
@@ -12,10 +17,10 @@ from torchvision import datasets, transforms
 from torchvision.utils import save_image
 import yaml
 
-from plot import plot_training_curves
 from rflow.device import autocast_context, get_device, get_dtype, maybe_compile, sync_device
 from rflow.flow import generate_reflow_pairs, rectified_flow_loss, sample_ode
 from rflow.model import TimeUNet
+from rflow.plotting import plot_training_curves
 
 
 def parse_args() -> argparse.Namespace:
@@ -24,14 +29,14 @@ def parse_args() -> argparse.Namespace:
     pre_args, _ = pre.parse_known_args()
 
     p = argparse.ArgumentParser(
-        description="Train Conditional Rectified Flow on SVHN or CIFAR-10",
+        description="Train Conditional Rectified Flow on SVHN, MNIST, or CIFAR-10",
         parents=[pre],
     )
     p.add_argument("--dataset", choices=["svhn", "cifar10", "mnist"], default="cifar10")
     p.add_argument("--data-dir", type=str, default="./data")
     p.add_argument("--out-dir", type=str, default="./outputs")
     p.add_argument("--device", type=str, default="auto", help="auto | tpu | cuda | mps | cpu")
-    p.add_argument("--dtype", type=str, default="bf16", help="bf16 | fp32")
+    p.add_argument("--dtype", type=str, default="auto", help="auto | bf16 | fp32")
     p.add_argument("--compile", action="store_true", help="Enable torch.compile (backend='tpu' on TPU)")
     p.add_argument("--base-channels", type=int, default=64)
     p.add_argument("--num-classes", type=int, default=10)
@@ -161,7 +166,7 @@ def main() -> None:
     torch.manual_seed(args.seed)
 
     device = get_device(args.device)
-    dtype = get_dtype(args.dtype)
+    dtype = get_dtype(args.dtype, device)
     out_dir = Path(args.out_dir) / args.dataset
     out_dir.mkdir(parents=True, exist_ok=True)
     print(f"Running on device={device}, dtype={dtype}, compile={args.compile}, dataset={args.dataset}")

@@ -2,7 +2,12 @@
 
 import argparse
 from pathlib import Path
+import sys
 import time
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 import torch
 from torchvision.utils import save_image
@@ -17,7 +22,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--checkpoint", type=str, required=True)
     p.add_argument("--out", type=str, default="./outputs/nfe_comparison.png")
     p.add_argument("--device", type=str, default="auto", help="auto | tpu | cuda | mps | cpu")
-    p.add_argument("--dtype", type=str, default="bf16", help="bf16 | fp32")
+    p.add_argument("--dtype", type=str, default="auto", help="auto | bf16 | fp32")
     p.add_argument("--compile", action="store_true", help="Enable torch.compile (backend='tpu' on TPU)")
     p.add_argument("--method", choices=["euler", "heun"], default="euler")
     p.add_argument("--steps", type=int, nargs="+", default=[1, 4, 10, 25, 50])
@@ -31,7 +36,7 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     device = get_device(args.device)
-    dtype = get_dtype(args.dtype)
+    dtype = get_dtype(args.dtype, device)
 
     ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
     ckpt_args = ckpt.get("args", {})

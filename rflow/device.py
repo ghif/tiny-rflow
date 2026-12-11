@@ -37,8 +37,14 @@ def get_device(requested: str = "auto") -> torch.device:
     return torch.device(req)
 
 
-def get_dtype(dtype_name: str) -> torch.dtype:
-    """Map CLI dtype string to torch.dtype."""
+def get_dtype(dtype_name: str, device: torch.device | None = None) -> torch.dtype:
+    """Map CLI dtype string to torch.dtype ('auto' picks bf16 on TPU/CUDA, fp32 on MPS/CPU)."""
+    key = dtype_name.lower()
+    if key == "auto":
+        if device is not None and device.type in {"tpu", "cuda"}:
+            return torch.bfloat16
+        return torch.float32
+
     mapping = {
         "bf16": torch.bfloat16,
         "bfloat16": torch.bfloat16,
@@ -47,9 +53,8 @@ def get_dtype(dtype_name: str) -> torch.dtype:
         "fp32": torch.float32,
         "float32": torch.float32,
     }
-    key = dtype_name.lower()
     if key not in mapping:
-        raise ValueError(f"Unsupported dtype '{dtype_name}'. Choose from: {sorted(mapping)}")
+        raise ValueError(f"Unsupported dtype '{dtype_name}'. Choose from: auto, {sorted(mapping)}")
     return mapping[key]
 
 

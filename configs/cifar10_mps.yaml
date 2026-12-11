@@ -1,6 +1,6 @@
 # Local Apple Silicon (MPS) training configuration for Conditional Rectified Flow on CIFAR-10
 dataset: cifar10
-data_dir: /Users/mghifary/Work/Code/AI/data
+data_dir: ./data
 out_dir: ./outputs/cifar10_mps
 
 device: mps

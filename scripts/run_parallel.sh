@@ -16,4 +16,4 @@ bash scripts/run_colab_tpu.sh --bg "$@"
 
 echo ""
 echo "Starting local MPS training in foreground (torch-env)..."
-conda run --no-capture-output -n torch-env python train.py --config configs/svhn_mps.yaml
+conda run --no-capture-output -n torch-env python scripts/train.py --config configs/svhn_mps.yaml

@@ -72,7 +72,7 @@ def prepare_cifar10(data_dir: Path, splits: list[str]) -> None:
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Prepare SVHN, MNIST, or CIFAR-10 dataset")
     p.add_argument("--dataset", choices=["svhn", "mnist", "cifar10"], default="svhn")
-    p.add_argument("--data-dir", type=str, default="/Users/mghifary/Work/Code/AI/data")
+    p.add_argument("--data-dir", type=str, default="./data")
     p.add_argument("--splits", nargs="+", default=["train", "test"], choices=["train", "test", "extra"])
     return p.parse_args()
 

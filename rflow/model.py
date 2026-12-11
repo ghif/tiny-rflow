@@ -100,10 +100,24 @@ class TimeUNet(nn.Module):
         nn.init.zeros_(self.out_conv.bias)
 
     def forward(self, x: torch.Tensor, t: torch.Tensor, y: torch.Tensor | None = None) -> torch.Tensor:
-        if y is None:
-            y = torch.full((x.shape[0],), self.num_classes, device=x.device, dtype=torch.long)
         t_emb = self.time_mlp(sinusoidal_embedding(t, self.time_dim).to(dtype=x.dtype))
-        cond_emb = t_emb + self.label_emb(y).to(dtype=x.dtype)
+        if y is None:
+            y_idx = torch.full((x.shape[0],), self.num_classes, device=x.device, dtype=torch.long)
+            label_vec = self.label_emb(y_idx).to(dtype=x.dtype)
+        elif y.is_floating_point():
+            weights = y.to(dtype=x.dtype)
+            weight_sum = weights.sum(dim=-1, keepdim=True)
+            norm_w = torch.where(
+                weight_sum > 0,
+                weights / weight_sum.clamp_min(1e-8),
+                torch.zeros_like(weights),
+            )
+            class_emb = norm_w @ self.label_emb.weight[: self.num_classes].to(dtype=x.dtype)
+            null_emb = self.label_emb.weight[self.num_classes].to(dtype=x.dtype).unsqueeze(0)
+            label_vec = torch.where(weight_sum > 0, class_emb, null_emb)
+        else:
+            label_vec = self.label_emb(y).to(dtype=x.dtype)
+        cond_emb = t_emb + label_vec
 
         h0 = self.stem(x)
         h1 = self.enc1(h0, cond_emb)

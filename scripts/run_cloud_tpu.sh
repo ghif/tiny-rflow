@@ -69,7 +69,7 @@ for ds in ${DATASETS}; do
   fi
 
   echo "=== Training ${ds_upper} (${config}) ==="
-  "${PYTHON_BIN}" -u train.py \
+  "${PYTHON_BIN}" -u scripts/train.py \
     --config "${config}" \
     --data-dir "${DATA_DIR}" \
     --out-dir "${out_dir}" \
@@ -82,7 +82,7 @@ for ds in ${DATASETS}; do
       exit 1
     fi
     echo "=== Generating NFE comparison grid for ${ds_upper} ==="
-    "${PYTHON_BIN}" -u sample.py \
+    "${PYTHON_BIN}" -u scripts/sample.py \
       --checkpoint "${ckpt}" \
       --out "${out_dir}/nfe_comparison.png" \
       --device tpu \

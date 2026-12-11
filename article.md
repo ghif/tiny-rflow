@@ -17,7 +17,7 @@ Modern image and video generators—from Stable Diffusion 3 to Flux—no longer 
 
 *Figure 1: One-step text-to-image generation from a ginger-cat portrait prompt using InstaFlow-0.9B (Rectified Flow, 1 NFE, 0.09s on an A100). Source: Liu et al. (`gnobitab/InstaFlow`) [9].*
 
-This post derives Rectified Flow and Reflow from first principles, compares them against DDPM, DDIM, and Flow Matching, and walks through a static-shape PyTorch implementation (`rflow/`) for MNIST, SVHN, and CIFAR-10 that runs locally on Apple Silicon MPS and scales to Google Cloud TPUs via **TorchTPU** (`torch_tpu`) and the **Google Colab CLI**.
+This post derives Rectified Flow and Reflow from first principles, compares them against DDPM, DDIM, and Flow Matching, and walks through a static-shape PyTorch implementation (`rflow/`) for MNIST, SVHN, and CIFAR-10—running locally on Apple Silicon MPS and scaling to Google Cloud TPUs via **TorchTPU** (`torch_tpu`) and the **Google Colab CLI**.
 
 ---
 
@@ -31,12 +31,12 @@ Over six years, visual generative modeling repeatedly traded one bottleneck for 
 
 - **Pre-2020 (GANs & VAEs):** Early deep generative models split along a sharpness–stability divide. **VAEs** optimized a tractable likelihood lower bound, but pixel-space Gaussian decoders blurred fine texture. **GANs** generated crisp images in a single forward pass at the cost of mode collapse and fragile adversarial training, while **Autoregressive** and **Normalizing Flow** models traded slow sequential decoding or invertible architectural constraints for exact likelihoods.
 - **2020 (DDPM):** **Denoising Diffusion Probabilistic Models** [1] broke that trade-off by replacing adversarial games with iterative Gaussian denoising, gaining stable training and full mode coverage at the price of hundreds of sequential denoising steps.
-- **2021 (Score SDE & DDIM):** Song et al. [2] unified DDPMs and score-based models through stochastic differential equations, proving that every forward noising SDE shares its marginals $p_t(x)$ with a deterministic **Probability Flow ODE (PF-ODE)**. In parallel, **DDIM** [8] set per-step noise to zero ($\eta = 0$) to sample deterministically in ~20–50 steps. Both still integrated along curved variance-preserving (VP) or variance-exploding (VE) diffusion schedules, which limit step sizes.
-- **2022–2023 (Flow Matching & Rectified Flow):** **Flow Matching** [3] (alongside Stochastic Interpolants) removed the diffusion SDE schedule altogether by regressing a velocity field onto any smooth conditional path between noise $X_0 \sim \pi_0$ and data $X_1 \sim \pi_1$. **Rectified Flow** [4] picked the simplest possible path—a straight line $X_t = (1 - t) X_0 + t X_1$—and introduced **Reflow** to straighten the learned trajectories for few-step and 1-step generation.
-- **2024 (InstaFlow, SD3 & Flux):** **InstaFlow** [9] scaled Reflow distillation to single-step text-to-image synthesis, while **Stable Diffusion 3** [5] and **Flux** paired Rectified Flow with Multimodal Diffusion Transformers (MMDiT) and logit-normal timestep sampling, establishing it as the standard training objective for frontier image models.
-- **2025–2026 (Video Flows & MeanFlow):** Flow matching extended into large-scale video synthesis (such as **Wan2.1**), while **MeanFlow** and **Rectified MeanFlow** moved from predicting instantaneous velocity $v_\theta(X_t, t)$ to interval-average velocity—enabling native one-step generation without multi-stage distillation.
+- **2021 (Score SDE & DDIM):** Song et al. [2] unified DDPMs and score-based models through stochastic differential equations, showing that every forward noising SDE shares its marginals $p_t(x)$ with a deterministic **Probability Flow ODE (PF-ODE)**. In parallel, **DDIM** [8] set per-step noise to zero ($\eta = 0$) to sample deterministically in ~20–50 steps. Both methods still integrated along curved variance-preserving (VP) or variance-exploding (VE) diffusion schedules, which limits step sizes.
+- **2022–2023 (Flow Matching & Rectified Flow):** **Flow Matching** [3] (alongside Stochastic Interpolants) removed the diffusion SDE schedule altogether by regressing a velocity field onto a smooth conditional path between noise $X_0 \sim \pi_0$ and data $X_1 \sim \pi_1$. **Rectified Flow** [4] chose the simplest path—a straight line $X_t = (1 - t) X_0 + t X_1$—and introduced **Reflow** to straighten the learned trajectories for few-step and 1-step generation.
+- **2024 (InstaFlow, SD3 & Flux):** **InstaFlow** [9] scaled Reflow distillation to single-step text-to-image synthesis, while **Stable Diffusion 3** [5] and **Flux** paired Rectified Flow with Multimodal Diffusion Transformers (MMDiT) and logit-normal timestep sampling, establishing it as a standard training objective for frontier image models.
+- **2025–2026 (Video Flows & MeanFlow):** Flow matching extended into large-scale video synthesis (such as **Wan2.1**), while **MeanFlow** and **Rectified MeanFlow** shifted from predicting instantaneous velocity $v_\theta(X_t, t)$ to interval-average velocity, enabling native one-step generation without multi-stage distillation.
 
-Understanding why straight paths remove the sampling bottleneck starts with four mathematical objects shared by every continuous-time flow model.
+To see why straight paths remove the sampling bottleneck, we need four mathematical objects shared by every continuous-time flow model.
 
 ---
 
@@ -114,7 +114,7 @@ Because the coupled pairs rarely cross, the conditional expectation $\mathbb{E}[
 
 ### Logit-Normal Timestep Sampling
 
-Sampling $t \sim \mathcal{U}(0, 1)$ weights all noise levels equally. At $t \approx 0$ (pure noise), the target $X_1 - X_0$ points toward the dataset mean; at $t \approx 1$ (nearly clean data), the velocity is mostly local detail. The hardest routing decisions happen in the middle ($t \approx 0.5$). Following SD3 [5], we concentrate training compute near $t = 0.5$ by sampling:
+Before turning these equations into training and sampling loops, one practical detail determines where the network spends its capacity. Sampling $t \sim \mathcal{U}(0, 1)$ weights all noise levels equally: near $t \approx 0$ (pure noise), the target $X_1 - X_0$ points toward the dataset mean; near $t \approx 1$ (nearly clean data), the velocity is mostly local detail. The hardest routing decisions happen in the middle ($t \approx 0.5$), where paths from different modes cross. Following SD3 [5], we concentrate training compute near $t = 0.5$ by sampling:
 
 $$u \sim \mathcal{N}(0, 1), \qquad t = \sigma(u) = \frac{1}{1 + e^{-u}}$$
 
@@ -122,7 +122,7 @@ $$u \sim \mathcal{N}(0, 1), \qquad t = \sigma(u) = \frac{1}{1 + e^{-u}}$$
 
 ## 3. Rectified Flow Algorithms vs. Diffusion and Flow Matching
 
-Putting the complete **training**, **sampling**, and **Reflow** loops side by side shows how little machinery Rectified Flow needs compared to DDPM, DDIM, and general Flow Matching.
+With the velocity objective, Reflow coupling, and timestep distribution in place, we can write down the complete **training**, **sampling**, and **Reflow** loops—and see how little machinery Rectified Flow needs compared to DDPM, DDIM, and general Flow Matching.
 
 ### Algorithm 1: 1-Rectified Flow Training
 
@@ -162,9 +162,15 @@ for k = 0, 1, ..., N - 1:
 return z
 ```
 
+In practice, the number of Euler steps $N$ required for sharp samples depends directly on trajectory curvature: while 1-Rectified Flow already produces coherent results with small $N$ (e.g., $N \ge 2$), straightening trajectories via 2-Rectified Flow (Reflow) enables sharp generation and image transfer even at $N = 1$.
+
+![Trajectories of 1-Rectified Flow and 2-Rectified Flow across Euler step counts N = 1, 2, 5, 10, 1000 and Distilled N = 1](images/rectified_flow_sampling_trajectories.jpg)
+
+*Figure 4: Comparison of Euler sampling ($\Delta t = 1/N$) for **1-Rectified Flow** vs. straightened **2-Rectified Flow** across $N \in \{1, 2, 5, 10, 1000\}$ steps and **Distilled ($N = 1$)**, for image generation ($\pi_0$: Gaussian noise $\to \pi_1$: cat faces, top two rows) and image-to-image transfer ($\pi_0$: human faces $\to \pi_1$: cat faces, bottom two rows). Source: Liu et al. (ICLR 2023) [4].*
+
 ### Algorithm 3: Reflow ($2$-Rectified Flow)
 
-If 1-RF trajectories still curve near path intersections, **Reflow** turns the 1-RF model into a coupling generator and re-runs Algorithm 1 on the resulting $(Z_0, \hat{Z}_1)$ pairs:
+To straighten the residual curvature around path intersections in 1-RF, **Reflow** turns the trained 1-RF model into a coupling generator and re-runs Algorithm 1 on the resulting $(Z_0, \hat{Z}_1)$ pairs:
 
 ```text
 Algorithm 3: Reflow (2-Rectified Flow)
@@ -198,7 +204,7 @@ Three algorithmic differences explain why Rectified Flow is simpler to implement
 
 ## 4. Practical PyTorch + TorchTPU Implementation (MNIST, SVHN & CIFAR-10)
 
-Implementing Algorithms 1–3 for **MNIST**, **SVHN**, and **CIFAR-10** ($32 \times 32$ RGB—with MNIST resized and expanded to 3 channels so one model handles all three datasets unchanged) adds class conditioning and two engineering constraints for TPU execution:
+Turning Algorithms 1–3 into a working codebase for **MNIST**, **SVHN**, and **CIFAR-10** requires two practical additions. First, we resize and expand MNIST to $32 \times 32$ RGB so one model handles all three datasets unchanged, and add class conditioning so we can request specific digits or objects. Second, we enforce two engineering constraints for TPU execution:
 
 - **One codebase across devices**: `rflow/device.py` resolves `cpu`, `mps`, `cuda`, or `tpu` (`torch_tpu`), using standard PyTorch ops without `torch_xla` boilerplate (`xm.mark_step()`).
 - **Static shapes and `bfloat16` readiness**: `train.py` uses `drop_last=True` on every `DataLoader` so batch dimensions never change, preventing XLA/StableHLO graph recompilation under `torch.compile(model, backend="tpu")`.
@@ -218,11 +224,11 @@ For Reflow, we generate coupled triples $(Z_0, \hat{Z}_1, y)$ from the guided 1-
 
 `TimeUNet` (~`9.06M` parameters at `base_channels=64`) is a self-contained, 3-stage residual U-Net built for $32\times 32 \times 3$ images. Keeping every tensor shape static across batches avoids external `diffusers` dependencies and prevents XLA/TorchTPU graph recompilation.
 
-> **Why a U-Net + ResNet instead of a Transformer (DiT)?** Although frontier systems like SD3 and Flux use Diffusion Transformers (MMDiT), `tiny-rflow` operates directly in $32\times 32$ pixel space on small datasets (`50k–73k` images). At this scale, convolutional `ResBlock`s and U-Net skip connections (`32×32 → 16×16 → 8×8`) provide strong spatial inductive bias—local edge/texture sharing, translation equivariance, and direct high-frequency detail preservation—so a `9.06M`-parameter model converges cleanly in 20–50 epochs even on a laptop (MPS). By placing `SelfAttention2d` only at the $8\times 8$ bottleneck (`64` tokens), we still get global context without paying quadratic attention cost over `1,024` pixel tokens or needing patchify/unpatchify layers, 2D positional encodings, or large-scale pretraining. Transformers become the better fit when scaling to high-resolution VAE latents (`256×256+`), text cross-attention, and larger compute budgets.
+> **Why a U-Net + ResNet instead of a Transformer (DiT)?** Although frontier systems like SD3 and Flux use Diffusion Transformers (MMDiT), `tiny-rflow` operates directly in $32\times 32$ pixel space on small datasets (`50k–73k` images). At this scale, convolutional `ResBlock`s and U-Net skip connections (`32×32 → 16×16 → 8×8`) provide strong spatial inductive bias—local edge/texture sharing, translation equivariance, and direct preservation of high-frequency detail—so a `9.06M`-parameter model converges in 20–50 epochs even on a laptop (MPS). Placing `SelfAttention2d` only at the $8\times 8$ bottleneck (`64` tokens) still captures global context without paying quadratic attention cost over `1,024` pixel tokens or needing patchify/unpatchify layers, 2D positional encodings, or large-scale pretraining. Transformers become the better fit when scaling to high-resolution VAE latents (`256×256+`), text cross-attention, and larger compute budgets.
 
 ![TimeUNet U-shaped architecture diagram](images/time_unet.png)
 
-*Figure 4: `TimeUNet` architecture (`9.06M` parameters at `base_channels=64`), showing the U-shaped encoder–bottleneck–decoder spatial hierarchy (`32×32 → 16×16 → 8×8`), horizontal skip connections, and `(t, y)` Feature-wise Linear Modulation (FiLM) conditioning.*
+*Figure 5: `TimeUNet` architecture (`9.06M` parameters at `base_channels=64`), showing the U-shaped encoder–bottleneck–decoder spatial hierarchy (`32×32 → 16×16 → 8×8`), horizontal skip connections, and `(t, y)` Feature-wise Linear Modulation (FiLM) conditioning.*
 
 Four design details make this architecture compact and stable under both `fp32` and `bfloat16`:
 
@@ -360,11 +366,13 @@ python3 sample.py --checkpoint outputs/cifar10/ckpt_1rf.pt --device tpu --dtype 
 python3 sample.py --checkpoint outputs/cifar10/ckpt_2rf.pt --device tpu --dtype bf16 --cfg-scale 2.0 --out outputs/cifar10/nfe_2rf.png
 ```
 
+With the training and sampling commands in place, the next section measures how this codebase actually performs—from local MPS baselines to compiled TPU runs and 2-RF Reflow on CIFAR-10.
+
 ---
 
 ## 6. Benchmarks & Sample Quality
 
-To verify the pipeline end-to-end before running the TPU sweeps, I ran two local Apple Silicon MPS experiments—**MNIST** (clean, centered handwritten digits) and **SVHN** (cluttered RGB street-view house numbers)—using the same `TimeUNet` (`base_channels=64`, `9.06M` parameters, `batch_size=128`, `fp32`, `lr=2e-4`, `t_sampling=logit_normal`, `cond_drop_prob=0.1`, `cfg_scale=2.0`): `20` epochs (`9,360` steps) for MNIST and `30` epochs (`17,160` steps) for SVHN.
+To verify the pipeline end-to-end before running Cloud TPU sweeps, I started with two local Apple Silicon MPS baselines—**MNIST** (clean, centered handwritten digits) and **SVHN** (cluttered RGB street-view house numbers)—using the same `TimeUNet` (`base_channels=64`, `9.06M` parameters, `batch_size=128`, `fp32`, `lr=2e-4`, `t_sampling=logit_normal`, `cond_drop_prob=0.1`, `cfg_scale=2.0`): `20` epochs (`9,360` steps) for MNIST and `30` epochs (`17,160` steps) for SVHN. I then scaled the same architecture to Cloud TPU (`torch_tpu` + `torch.compile`) and extended it to **CIFAR-10** (`base_channels=128`, `36.21M` parameters) with 2-RF Reflow.
 
 | Dataset | Stage | Hardware | Precision | Batch Size | Time / Epoch | Total Time | Best Loss |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -375,63 +383,47 @@ To verify the pipeline end-to-end before running the TPU sweeps, I ran two local
 | CIFAR-10 | 1-RF (100 ep, `36.21M`) | Cloud TPU (`torch_tpu`) | `fp32` + `compile` | 128 | 8.15s steady (`6,121.9` img/s) | 14.62 min (`877.41s`) | `0.13721` (ep 99) |
 | CIFAR-10 | 2-RF Reflow (50 ep) | Cloud TPU (`torch_tpu`) | `fp32` + `compile` | 128 | 8.03s steady (`6,221.1` img/s) | 7.69 min (`461.13s`) | `0.00162` (ep 46) |
 
-### MNIST: Fast Convergence and 1-Step Legibility
+![MPS vs. Cloud TPU training time and steady-state throughput for MNIST and SVHN](images/mps_vs_tpu_benchmark.png)
 
-On MNIST, the 20-epoch run finishes in **55.74 minutes** (`3,344.26s` total, averaging `167.21s` per epoch at `332.1`–`416.1` samples/sec). The velocity MSE loss drops from `0.27078` in epoch 1 to `0.06960` in epoch 2 and reaches a best of `0.04929` at epoch 18 (`0.04939` at epoch 20).
+*Figure 6: Apple Silicon (MPS) vs. Cloud TPU (`torch_tpu` + `torch.compile`) wall-clock training time (left) and steady-state throughput (right) on MNIST (`20` epochs) and SVHN (`30` epochs).*
 
-![MNIST 1-Rectified Flow training loss and MPS throughput over 20 epochs](images/mnist_mps_loss.png)
+### MNIST & SVHN: Local MPS vs. Cloud TPU and Trajectory Curvature
 
-*Figure 5: MNIST 1-Rectified Flow training loss (left) and MPS throughput / epoch duration (right) across 20 epochs (`batch_size=128`, `fp32`).*
+Comparing **MNIST** (centered handwritten digits on dark backgrounds) against **SVHN** (cluttered RGB street-view house numbers with varying lighting and flanking digits) isolates how data complexity affects both hardware scaling and 1-Rectified Flow trajectory curvature.
 
-Across epochs `1` through `20`, 20-step Euler sampling (`cfg_scale=2.0`) transitions from RGB noise to crisp handwritten strokes across all ten classes:
+On Apple Silicon MPS (`batch_size=128`, `fp32`), MNIST finishes `20` epochs in **55.74 minutes** (`3,344.26s`, averaging `167.21s/epoch` at `332.1`–`416.1` samples/sec), with velocity MSE dropping from `0.27078` (epoch 1) to `0.06960` (epoch 2) and `0.04929` (best at epoch 18; `0.04939` at epoch 20). SVHN finishes `30` epochs in **110.16 minutes** (`6,609.48s`, averaging `220.32s/epoch` at `310.3`–`391.8` samples/sec), dropping from `0.17873` (epoch 1) to `0.07217` (epoch 2) and `0.05527` at epoch 30.
 
-![MNIST class-conditioned samples across epochs 1 to 20](images/mnist_mps_epochs.gif)
+Moving the exact same `fp32` setup to Cloud TPU (`configs/mnist_tpu.yaml`, `configs/svhn_tpu.yaml`) with `torch.compile(backend="tpu")` cuts wall-clock time by **19.0×** on MNIST (**2.94 minutes**, `176.18s` total: `65.00s` in epoch 1 including XLA compilation, then `5.85s/epoch` at `10,260.5` samples/sec avg) and **21.3×** on SVHN (**5.17 minutes**, `310.32s` total: `66.36s` in epoch 1, then `8.41s/epoch` at `8,832.0` samples/sec avg), both with a `99.9%` compilation cache hit rate and matching final losses (`0.04935` on MNIST, `0.05543` on SVHN).
 
-*Figure 6: Animated per-epoch progression of MNIST class-conditioned samples across epochs `1, 5, 10, 15, 20` (`20` Euler steps, `cfg_scale=2.0`). Columns correspond to digits `0` through `9`.*
+| MNIST (20 epochs) | SVHN (30 epochs) |
+| :---: | :---: |
+| ![MNIST 1-Rectified Flow training loss](images/mnist_mps_loss.png) | ![SVHN 1-Rectified Flow training loss](images/svhn_mps_loss.png) |
 
-Comparing step counts on MNIST highlights how little curvature remains when the target distribution consists of centered strokes on a dark background:
+*Figure 7: Side-by-side 1-Rectified Flow training loss for **MNIST** (left, 20 epochs) and **SVHN** (right, 30 epochs), both at `batch_size=128`, `fp32`.*
 
-![MNIST NFE comparison across 1, 4, 10, 25, and 50 Euler steps](images/mnist_mps_nfe.gif)
+Under 20-step Euler sampling (`cfg_scale=2.0`), both models progress from pure noise to crisp digits across all ten classes—MNIST converging cleanly by epoch 10, while SVHN continues sharpening street-view backgrounds and lighting through epoch 30:
 
-*Figure 7: Animated comparison of MNIST 1-Rectified Flow samples across `1, 4, 10, 25, 50` Euler steps for digits `0–9` (`cfg_scale=2.0`).*
+| MNIST (Epochs 1–20) | SVHN (Epochs 1–30) |
+| :---: | :---: |
+| ![MNIST class-conditioned samples across epochs 1 to 20](images/mnist_mps_epochs.gif) | ![SVHN class-conditioned samples across epochs 1 to 30](images/svhn_mps_epochs.gif) |
 
-Even at **1 Euler step**, every digit `0–9` is already recognizable, and by **4 steps** the strokes are sharp and virtually indistinguishable from 10, 25, or 50 steps.
+*Figure 8: Animated per-epoch progression of class-conditioned 1-Rectified Flow samples (`20` Euler steps, `cfg_scale=2.0`) for **MNIST** (left, epochs `1–20`) and **SVHN** (right, epochs `1–30`). Columns correspond to digits `0` through `9`.*
 
-Applying the same `fp32` + `torch.compile(backend="tpu")` + FP32 EMA strategy on Cloud TPU (`configs/mnist_tpu.yaml`, `base_channels=64`, `20` epochs) reduced total MNIST training time from **55.74 minutes** on Apple Silicon MPS to **2.94 minutes** (`176.18s` total; `65.00s` in epoch 1 including XLA compilation, then `5.85s/epoch` steady state at `10,260.5` samples/sec avg, `99.9%` compilation cache hit rate), reaching `0.04935` loss at epoch 20 with identical 1-step legibility:
+Sweeping the Euler step budget (`1, 4, 10, 25, 50` steps) side by side highlights the practical trade-off of 1-Rectified Flow. On MNIST's simple centered strokes, every digit `0–9` is already legible at **1 Euler step** and virtually converged by **4 steps**. On SVHN, cluttered RGB backgrounds introduce residual trajectory curvature: **1-step** outputs are grainy, **4 steps** yield clean digit contrast, and **10–50 steps** refine background texture:
 
-![MNIST 1-Rectified Flow TPU NFE comparison](images/mnist_tpu_nfe.png)
+| MNIST NFE Sweep (1–50 steps) | SVHN NFE Sweep (1–50 steps) |
+| :---: | :---: |
+| ![MNIST NFE comparison across 1, 4, 10, 25, and 50 Euler steps](images/mnist_mps_nfe.gif) | ![SVHN NFE comparison across 1, 4, 10, 25, and 50 Euler steps](images/svhn_mps_nfe.gif) |
 
-*Figure 7b: MNIST 1-Rectified Flow TPU NFE comparison across `1, 4, 10, 25, 50` Euler steps (`0.002s` to `0.034s` on TPU, `cfg_scale=2.0`, `fp32`, `compile=true`).*
+*Figure 9: Animated NFE comparison across `1, 4, 10, 25, 50` Euler steps (`cfg_scale=2.0`) for **MNIST** (left) and **SVHN** (right).*
 
-### SVHN: Scaling to Natural Street-View Backgrounds
+Running the same NFE sweeps on Cloud TPU (`0.002s` to `0.034s` on MNIST; `0.002s` to `0.029s` on SVHN, `fp32`, `compile=true`) reproduces the exact same 1-step vs. multi-step behavior:
 
-Moving from MNIST to SVHN tests the same 1-Rectified Flow setup on natural RGB street-view house numbers with varying lighting, colors, and flanking digits. Over 30 epochs (`17,160` steps), training on Apple Silicon MPS takes **110.16 minutes** (`6,609.48s` total, averaging `220.32s` per epoch at `310.3`–`391.8` samples/sec). The velocity MSE loss drops from `0.17873` in epoch 1 to `0.07217` in epoch 2 and settles to `0.05527` at epoch 30.
+| MNIST on Cloud TPU | SVHN on Cloud TPU |
+| :---: | :---: |
+| ![MNIST 1-Rectified Flow TPU NFE comparison](images/mnist_tpu_nfe.png) | ![SVHN 1-Rectified Flow TPU NFE comparison](images/svhn_tpu_nfe.png) |
 
-![SVHN 1-Rectified Flow training loss and MPS throughput over 30 epochs](images/svhn_mps_loss.png)
-
-*Figure 8: SVHN 1-Rectified Flow training loss (left) and MPS throughput / epoch duration (right) across 30 epochs (`batch_size=128`, `fp32`).*
-
-Across epochs `1` through `30`, 20-step Euler integration (`cfg_scale=2.0`) learns both the target digits (`0–9`) and realistic street-view backgrounds:
-
-![SVHN class-conditioned samples across epochs 1 to 30](images/svhn_mps_epochs.gif)
-
-*Figure 9: Animated per-epoch progression of SVHN class-conditioned samples across epochs `1, 5, 10, 15, 20, 25, 30` (`20` Euler steps, `cfg_scale=2.0`). Columns correspond to target digits `0` through `9`.*
-
-Comparing step budgets (`1, 4, 10, 25, 50` Euler steps) on SVHN shows the contrast with MNIST:
-
-![SVHN NFE comparison across 1, 4, 10, 25, and 50 Euler steps](images/svhn_mps_nfe.gif)
-
-*Figure 10: Animated comparison of SVHN 1-Rectified Flow samples across `1, 4, 10, 25, 50` Euler steps for digits `0–9` (`cfg_scale=2.0`).*
-
-At **1 step**, SVHN outputs are still grainy (unlike MNIST's already-readable digits), because cluttered RGB backgrounds introduce more trajectory curvature. By **4 steps**, every SVHN digit is legible with clean contrast, and **10 to 50 steps** refine edge sharpness and background texture with diminishing returns beyond 10 steps.
-
-Applying the same `fp32` + `torch.compile(backend="tpu")` + FP32 EMA strategy on Cloud TPU (`configs/svhn_tpu.yaml`, `base_channels=64`, `30` epochs) reduced total SVHN training time from **110.16 minutes** on Apple Silicon MPS to **5.17 minutes** (`310.32s` total; `66.36s` in epoch 1 including XLA compilation, then `8.41s/epoch` steady state at `8,832.0` samples/sec avg, `99.9%` compilation cache hit rate), reaching `0.05543` loss at epoch 30 with matching sample quality:
-
-![SVHN 1-Rectified Flow TPU training loss and NFE comparison](images/svhn_tpu_nfe.png)
-
-*Figure 10b: SVHN 1-Rectified Flow TPU NFE comparison across `1, 4, 10, 25, 50` Euler steps (`0.002s` to `0.029s` on TPU, `cfg_scale=2.0`, `fp32`, `compile=true`).*
-
-That contrast between MNIST and SVHN captures the practical trade-off of 1-Rectified Flow: simple distributions already straighten enough for 1-step Euler generation, whereas textured RGB scenes still carry residual curvature that takes 4–10 steps—or a second Reflow pass—to flatten.
+*Figure 10: Cloud TPU NFE comparison grids across `1, 4, 10, 25, 50` Euler steps (`cfg_scale=2.0`, `fp32`, `compile=true`) for **MNIST** (left, `0.002s–0.034s`) and **SVHN** (right, `0.002s–0.029s`).*
 
 ### CIFAR-10 on TPU: Precision Strategy, Convergence, and 2-RF Reflow
 
@@ -446,23 +438,21 @@ Scaling from MNIST and SVHN to **CIFAR-10** (`50,000` natural RGB images across 
 
 With this setup, **1-RF CIFAR-10 training** completed 100 epochs in **14.62 minutes** (`877.41s` total; `70.08s` in epoch 1 including XLA compilation, then `8.15s/epoch` steady state at `6,045–6,324` samples/sec with a `99.9%` compilation cache hit rate), reaching a best loss of `0.13721` at epoch 99 (`0.13757` at epoch 100).
 
-![CIFAR-10 1-Rectified Flow training loss and TPU throughput over 100 epochs](images/cifar10_tpu_loss.png)
+![CIFAR-10 1-Rectified Flow training loss over 100 epochs](images/cifar10_tpu_loss.png)
 
-*Figure 11: CIFAR-10 1-Rectified Flow training loss (left) and TorchTPU throughput / epoch duration (right) across 100 epochs (`base_channels=128`, `batch_size=128`, `fp32`, `compile=true`).*
+*Figure 11: CIFAR-10 1-Rectified Flow training loss across 100 epochs (`base_channels=128`, `batch_size=128`, `fp32`, `compile=true`).*
 
-![CIFAR-10 1-Rectified Flow class-conditioned samples at epoch 100](images/cifar10_tpu_samples_epoch100.png)
+![CIFAR-10 1-Rectified Flow class-conditioned samples across epochs 1 to 100](images/cifar10_tpu_epochs.gif)
 
-*Figure 12: CIFAR-10 1-Rectified Flow class-conditioned samples at epoch 100 (`20` Euler steps, `cfg_scale=2.0`). Columns correspond to classes `0–9` (airplane, automobile, bird, cat, deer, dog, frog, horse, ship, truck).*
+*Figure 12: Animated progression of CIFAR-10 1-Rectified Flow class-conditioned samples across epochs `1` to `100` (`20` Euler steps, `cfg_scale=2.0`). Columns correspond to classes `0–9` (airplane, automobile, bird, cat, deer, dog, frog, horse, ship, truck).*
 
-Running **2-RF Reflow** for 50 epochs on `50,000` coupled $(X_0, \hat{X}_1, y)$ pairs (`50` Heun steps from the epoch-100 1-RF EMA checkpoint) converged to a velocity MSE loss of `0.00162` in **7.69 minutes** (`461.13s` training time; `8.03s/epoch` steady state at `6,221.1` samples/sec). Comparing Euler NFE sweeps (`1, 4, 10, 25, 50` steps, `cfg_scale=2.0`) directly demonstrates the trajectory straightening from Reflow:
+Running **2-RF Reflow** for 50 epochs on `50,000` coupled $(X_0, \hat{X}_1, y)$ pairs (`50` Heun steps from the epoch-100 1-RF EMA checkpoint) converged to a velocity MSE loss of `0.00162` in **7.69 minutes** (`461.13s` training time; `8.03s/epoch` steady state at `6,221.1` samples/sec). Comparing synchronized Euler NFE sweeps (`1, 4, 10, 25, 50` steps, `cfg_scale=2.0`, `0.002s` to `0.028s` on TPU) directly shows the trajectory straightening from Reflow: 1-RF outputs are blurry at `N = 1`, whereas 2-RF Reflow yields recognizable objects in **1 Euler step** and near-converged quality by **4 steps**:
 
-![CIFAR-10 1-RF NFE comparison across 1, 4, 10, 25, and 50 Euler steps](images/cifar10_tpu_1rf_nfe.png)
+| CIFAR-10 1-RF (1–50 steps) | CIFAR-10 2-RF Reflow (1–50 steps) |
+| :---: | :---: |
+| ![CIFAR-10 1-RF NFE animation across 1, 4, 10, 25, and 50 Euler steps](images/cifar10_tpu_1rf_nfe.gif) | ![CIFAR-10 2-RF Reflow NFE animation across 1, 4, 10, 25, and 50 Euler steps](images/cifar10_tpu_2rf_nfe.gif) |
 
-*Figure 13: CIFAR-10 **1-RF** NFE comparison across `1, 4, 10, 25, 50` Euler steps (`0.002s` to `0.028s` on TPU). 1-step outputs are blurry, while 4–50 steps produce crisp object structure.*
-
-![CIFAR-10 2-RF Reflow NFE comparison across 1, 4, 10, 25, and 50 Euler steps](images/cifar10_tpu_2rf_nfe.png)
-
-*Figure 14: CIFAR-10 **2-RF Reflow** NFE comparison across `1, 4, 10, 25, 50` Euler steps (`0.002s` to `0.028s` on TPU). Straightened trajectories yield recognizable objects in **1 Euler step** and near-converged quality by **4 steps**.*
+*Figure 13: Synchronized NFE comparison across `1, 4, 10, 25, 50` Euler steps on Cloud TPU (`0.002s` to `0.028s`, `cfg_scale=2.0`): **1-RF** (left) vs. straightened **2-RF Reflow** (right).*
 
 ---
 

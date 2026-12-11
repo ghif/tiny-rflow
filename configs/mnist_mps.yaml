@@ -1,6 +1,6 @@
 # Local Apple Silicon (MPS) training configuration for Conditional Rectified Flow on MNIST (3x32x32)
 dataset: mnist
-data_dir: /Users/mghifary/Work/Code/AI/data
+data_dir: ./data
 out_dir: ./outputs/mnist_mps
 
 device: mps
