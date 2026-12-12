@@ -191,19 +191,31 @@ def build_cifar10_epoch_gif(epoch_files: list[tuple[int, Path]], out_path: Path)
     print(f"Saved {out_path} ({len(frames)} frames, size={frames[0].size})")
 
 
-def build_cifar10_nfe_gif(src_grid: Path, out_path: Path, title_prefix: str) -> None:
-    """Slice 5-row NFE grid (1, 4, 10, 25, 50 steps) into a synchronized 5-frame GIF."""
+def build_cifar10_nfe_gif(
+    src_grid: Path,
+    out_path: Path,
+    title_prefix: str,
+    rows_per_frame: int = 1,
+) -> None:
+    """Slice an NFE grid into a synchronized GIF, grouping image rows per frame."""
     steps = [1, 4, 10, 25, 50]
     grid = Image.open(src_grid).convert("RGB")
     # torchvision make_grid with nrow=10, padding=2 on 32x32 images -> width=342, height=172
     pad = 2
     cell = 32
     frames: list[Image.Image] = []
+    if rows_per_frame < 1:
+        raise ValueError("rows_per_frame must be a positive integer")
     for row_idx, nfe in enumerate(steps):
-        y0 = pad + row_idx * (cell + pad)
-        y1 = y0 + cell
-        row_crop = grid.crop((0, max(0, y0 - pad), grid.width, min(grid.height, y1 + pad)))
-        row_up = row_crop.resize((row_crop.width * 2, row_crop.height * 2), Image.Resampling.NEAREST)
+        y0 = row_idx * rows_per_frame * (cell + pad)
+        crop_height = rows_per_frame * cell + (rows_per_frame + 1) * pad
+        y1 = min(grid.height, y0 + crop_height)
+        if y0 >= grid.height or y1 - y0 < rows_per_frame * cell:
+            raise ValueError(
+                f"Grid {src_grid} does not contain {rows_per_frame} rows for each of 5 NFE frames"
+            )
+        row_group = grid.crop((0, y0, grid.width, y1))
+        row_up = row_group.resize((row_group.width * 2, row_group.height * 2), Image.Resampling.NEAREST)
         frames.append(_add_header_banner(row_up, f"{title_prefix} — {nfe} Euler Step{'s' if nfe > 1 else ''}", banner_h=44))
 
     frames[0].save(

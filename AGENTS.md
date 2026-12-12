@@ -30,4 +30,5 @@ Use `torch-tpu` when working with Google Cloud TPU (`torch_tpu`), and `torch-env
   - `scripts/app.py` — Interactive Gradio demo
   - `scripts/prepare_data.py` — Download & verify datasets
   - `scripts/run_cloud_tpu.sh`, `scripts/run_colab_tpu.sh`, `scripts/run_parallel.sh` — Cloud/Colab TPU & parallel runners
+- `notebooks/` — Companion notebooks (including `instaflow_text_to_image.ipynb` for 1-step InstaFlow text-to-image on Colab)
 - `GLOSSARY.md` — Domain glossary for Rectified Flow concepts

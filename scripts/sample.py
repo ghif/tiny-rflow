@@ -29,6 +29,12 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--cfg-scale", type=float, default=2.0)
     p.add_argument("--class-id", type=int, default=None, help="Specific class 0..9 (default: all 0..9)")
     p.add_argument("--num-samples", type=int, default=10, help="Images per step-count row")
+    p.add_argument(
+        "--grid-columns",
+        type=int,
+        default=None,
+        help="Images per grid row (defaults to --num-samples)",
+    )
     p.add_argument("--vae-id", type=str, default=None, help="Optional HF VAE ID (defaults to ckpt args)")
     p.add_argument("--seed", type=int, default=123)
     return p.parse_args()
@@ -120,7 +126,10 @@ def main() -> None:
     grid = torch.cat(rows, dim=0)
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    save_image(grid, out_path, nrow=args.num_samples)
+    grid_columns = args.num_samples if args.grid_columns is None else args.grid_columns
+    if not 1 <= grid_columns <= args.num_samples:
+        raise ValueError("--grid-columns must be between 1 and --num-samples")
+    save_image(grid, out_path, nrow=grid_columns)
     print(f"Saved conditional NFE comparison grid to {out_path}")
 
 

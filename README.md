@@ -73,6 +73,8 @@ tiny-rflow/
 │   ├── run_cloud_tpu.sh   # Run SVHN & MNIST training + sampling on a Cloud TPU VM
 │   ├── run_colab_tpu.sh   # Run training on Colab TPU/GPU via `colab` CLI & download artefacts on finish
 │   └── run_parallel.sh    # Launch Colab TPU in background + local MPS in foreground
+├── notebooks/
+│   └── instaflow_text_to_image.ipynb  # 1-step text-to-image Colab demo (InstaFlow 0.9B)
 ├── GLOSSARY.md            # Domain glossary (1-RF, 2-RF, NFE, CFG, EMA, etc.)
 ├── article.md             # Deep-dive article on Rectified Flow & TorchTPU
 ├── docs/                  # Literature & research notes
@@ -206,11 +208,15 @@ python scripts/train.py \
 
 ### 7. Interactive Gradio Demo
 
-Launch the 3-tab visualizer (**MNIST**, **SVHN**, **CIFAR-10**) with per-label `0–1` interpolation sliders. Missing local checkpoints are automatically fetched from `gs://rectified-flow/checkpoints` and cached under `outputs/gcs_cache/`:
+Launch the 4-tab visualizer (**MNIST**, **SVHN**, **CIFAR-10** with per-label `0–1` interpolation sliders, and **LSUN Bedroom** with `0–1` SLERP latent noise interpolation, defaulting to `mps` on Apple Silicon). Missing local checkpoints are automatically fetched from `gs://rectified-flow/checkpoints` and cached under `outputs/gcs_cache/`:
 
 ```bash
 python scripts/app.py
 
 # Or override any dataset checkpoint explicitly
-python scripts/app.py --mnist-ckpt outputs/mnist_mps/mnist/ckpt_1rf.pt
+python scripts/app.py --lsun-ckpt outputs/gcs_cache/lsun_bedroom/ckpt_2rf.pt
 ```
+
+### 8. Bonus: 1-Step Text-to-Image with InstaFlow (Colab)
+
+See [notebooks/instaflow_text_to_image.ipynb](notebooks/instaflow_text_to_image.ipynb) for a self-contained Google Colab demo running **InstaFlow (`XCLiu/instaflow_0_9B_from_sd_1_5`)** — a 1-step text-to-image Rectified Flow model distilled from Stable Diffusion 1.5.

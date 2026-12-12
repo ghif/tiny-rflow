@@ -4,6 +4,8 @@ pillow>=10.0.0
 matplotlib>=3.8.0
 pyyaml>=6.0
 gradio>=4.0.0
+diffusers>=0.30.0
+accelerate>=0.30.0
 
 # Optional: native PyTorch backend for Google Cloud TPUs (install on TPU VM / Colab TPU)
 # pip install torch_tpu --extra-index-url https://download.pytorch.org/whl/cpu

@@ -43,3 +43,7 @@ _Avoid_: Checkpoint averaging, weight decay
 **Label Interpolation**:
 Conditioning the **Velocity Field** on a normalized convex combination of learned class embeddings weighted by per-label sliders in `[0, 1]`, falling back to the unconditional token when all weights are zero.
 _Avoid_: Label smoothing, prompt blending
+
+**Noise Interpolation (SLERP)**:
+Spherical linear interpolation between two Gaussian initial noise tensors `X_0^A` and `X_0^B` controlled by `alpha` in `[0, 1]`, preserving unit-variance norm for smooth unconditional image morphing.
+_Avoid_: Linear blending, latent mixing

@@ -128,39 +128,35 @@ With the velocity objective, Reflow coupling, and timestep distribution in place
 
 Training a 1-Rectified Flow model requires no SDE noise schedule and no ODE simulation:
 
-```text
-Algorithm 1: 1-Rectified Flow Training
-Input: Dataset D ~ pi_1, velocity network v_theta, timestep distribution p(t)
-repeat
-    Sample data x_1 ~ D and noise x_0 ~ N(0, I)
-    Sample timestep t ~ p(t)                  # Uniform(0, 1) or logit-normal
-    x_t <- (1 - t) * x_0 + t * x_1            # Linear interpolation
-    v_target <- x_1 - x_0                     # Constant segment velocity
-    loss <- || v_theta(x_t, t) - v_target ||_2^2
-    Update theta with gradient step on loss
-until converged
-```
+> **Algorithm 1 — 1-Rectified Flow Training**
+>
+> **Input:** Dataset $\mathcal{D} \sim \pi_1$, velocity network $v_\theta$, timestep distribution $p(t)$
+>
+> 1. **repeat**
+>    1. Sample data $x_1 \sim \mathcal{D}$ and noise $x_0 \sim \mathcal{N}(0, I)$.
+>    2. Sample timestep $t \sim p(t)$ (uniform or logit-normal).
+>    3. Set $x_t \leftarrow (1-t)x_0 + tx_1$ and $v_{\mathrm{target}} \leftarrow x_1 - x_0$.
+>    4. Compute $\mathcal{L} \leftarrow \lVert v_\theta(x_t,t) - v_{\mathrm{target}} \rVert_2^2$.
+>    5. Update $\theta$ with a gradient step on $\mathcal{L}$.
+> 2. **until** convergence.
 
 ### Algorithm 2: ODE Sampling (Euler and Heun)
 
 At inference time, we draw noise $Z_0 \sim \mathcal{N}(0, I)$ and integrate $\frac{dZ_t}{dt} = v_\theta(Z_t, t)$ from $t = 0$ to $t = 1$ over $N$ steps ($\Delta t = 1/N$):
 
-```text
-Algorithm 2: Rectified Flow ODE Sampling
-Input: Trained v_theta, step count N, solver in {Euler, Heun}
-Sample z <- N(0, I)
-dt <- 1 / N
-for k = 0, 1, ..., N - 1:
-    t <- k * dt
-    v_1 <- v_theta(z, t)
-    if solver == Euler or k == N - 1:
-        z <- z + dt * v_1
-    else:                                     # Heun (2nd-order predictor-corrector)
-        z_mid <- z + dt * v_1
-        v_2 <- v_theta(z_mid, t + dt)
-        z <- z + 0.5 * dt * (v_1 + v_2)
-return z
-```
+> **Algorithm 2 — Rectified Flow ODE Sampling**
+>
+> **Input:** Trained velocity network $v_\theta$, step count $N$, solver $s \in \{\mathrm{Euler},\mathrm{Heun}\}$
+>
+> 1. Sample $z_0 \sim \mathcal{N}(0,I)$ and set $\Delta t \leftarrow 1/N$.
+> 2. **for** $k = 0,1,\ldots,N-1$ **do**
+>    1. Set $t \leftarrow k\Delta t$ and $v_1 \leftarrow v_\theta(z_k,t)$.
+>    2. **if** $s = \mathrm{Euler}$ or $k = N-1$ **then** set $z_{k+1} \leftarrow z_k + \Delta t\,v_1$.
+>    3. **else** (Heun predictor-corrector):
+>       1. Set $\tilde{z}_{k+1} \leftarrow z_k + \Delta t\,v_1$.
+>       2. Set $v_2 \leftarrow v_\theta(\tilde{z}_{k+1},t+\Delta t)$.
+>       3. Set $z_{k+1} \leftarrow z_k + \frac{\Delta t}{2}(v_1+v_2)$.
+> 3. **return** $z_N$.
 
 In practice, the number of Euler steps $N$ required for sharp samples depends directly on trajectory curvature: while 1-Rectified Flow already produces coherent results with small $N$ (e.g., $N \ge 2$), straightening trajectories via 2-Rectified Flow (Reflow) enables sharp generation and image transfer even at $N = 1$.
 
@@ -172,18 +168,18 @@ In practice, the number of Euler steps $N$ required for sharp samples depends di
 
 To straighten the residual curvature around path intersections in 1-RF, **Reflow** turns the trained 1-RF model into a coupling generator and re-runs Algorithm 1 on the resulting $(Z_0, \hat{Z}_1)$ pairs:
 
-```text
-Algorithm 3: Reflow (2-Rectified Flow)
-Input: Trained 1-RF model v_theta^(1), pair count M, teacher steps N_teacher
-P <- []
-repeat M times:
-    Sample z_0 ~ N(0, I)
-    z_1_hat <- SampleODE(v_theta^(1), z_0, steps=N_teacher, solver=Heun)
-    Append (z_0, z_1_hat) to P
-Initialize v_theta^(2) from v_theta^(1)
-Train v_theta^(2) with Algorithm 1 using coupled pairs (x_0, x_1) ~ P
-return v_theta^(2)
-```
+> **Algorithm 3 — Reflow ($2$-Rectified Flow)**
+>
+> **Input:** Trained 1-RF network $v_{\theta^{(1)}}$, pair count $M$, teacher step count $N_{\mathrm{teacher}}$
+>
+> 1. Initialize the coupled-pair set $\mathcal{P} \leftarrow \varnothing$.
+> 2. **for** $m = 1,2,\ldots,M$ **do**
+>    1. Sample $z_0 \sim \mathcal{N}(0,I)$.
+>    2. Compute $\hat{z}_1 \leftarrow \operatorname{SampleODE}(v_{\theta^{(1)}}, z_0, N_{\mathrm{teacher}}, \mathrm{Heun})$.
+>    3. Add $(z_0,\hat{z}_1)$ to $\mathcal{P}$.
+> 3. Initialize $v_{\theta^{(2)}}$ from $v_{\theta^{(1)}}$.
+> 4. Train $v_{\theta^{(2)}}$ with Algorithm 1 using coupled pairs $(x_0,x_1) \sim \mathcal{P}$.
+> 5. **return** $v_{\theta^{(2)}}$.
 
 ### How This Differs from DDPM, DDIM, and Flow Matching
 
