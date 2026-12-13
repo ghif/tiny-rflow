@@ -1,202 +1,81 @@
 # tiny-rflow
 
-A minimal, from-scratch PyTorch implementation of **Conditional Rectified Flow** (`1-RF` and `2-RF` Reflow) for `3×32×32` visual generation (SVHN, MNIST, CIFAR-10), designed to run seamlessly across **Apple Silicon (MPS)**, **CUDA GPUs**, **CPU**, and **Google Cloud TPUs via TorchTPU (`torch_tpu`)**.
+**Train and explore Rectified Flow models, from 32×32 class-conditioned images to 256×256 LSUN Bedroom generation.** This PyTorch project covers 1-Rectified Flow, Reflow, Euler and Heun sampling, and runs on Apple Silicon, CUDA, CPU, or Google Cloud TPU.
 
 <p align="center">
-  <img src="images/svhn_mps_samples_epoch30.png" alt="SVHN Conditional Samples (Epoch 30)" width="48%" />
-  <img src="images/svhn_mps_nfe.gif" alt="SVHN NFE Sampling Progression" width="48%" />
+  <img src="images/lsun_bedroom_interp.gif" alt="Smooth interpolation between generated LSUN Bedroom images" width="320" />
 </p>
 
----
+*The LSUN Bedroom demo interpolates between latent noise seeds with SLERP, then decodes each sample to a 256×256 image.*
 
-## Features
+| MNIST | SVHN | CIFAR-10 |
+|:---:|:---:|:---:|
+| ![MNIST generated samples](images/mnist_tpu_samples_epoch20.png) | ![SVHN generated samples](images/svhn_tpu_samples_epoch30.png) | ![CIFAR-10 generated samples](images/cifar10_tpu_samples_epoch100.png) |
 
-- **From-scratch Conditional Rectified Flow (`rflow/flow.py`):**
-  - Straight-line linear interpolation $X_t = (1 - t) X_0 + t X_1$ with velocity regression target $v^* = X_1 - X_0$.
-  - Logit-normal ($t = \sigma(\mathcal{N}(0, 1))$) and uniform timestep sampling.
-  - Classifier-Free Guidance (CFG) with label dropout during training and batched conditional/unconditional extrapolation at inference.
-  - Deterministic **Euler** and **Heun** (2nd-order) ODE integrators.
-  - **2-Rectified Flow (Reflow)** coupling generation (`--reflow-from`) to straighten ODE trajectories for few-step and 1-step sampling.
-- **Compact Static-Shape U-Net (`rflow/model.py`):**
-  - 3-stage `TimeUNet` (`32×32 → 16×16 → 8×8`) with GroupNorm, SiLU scale-shift time+label conditioning, and 8×8 multi-head self-attention.
-- **Unified Multi-Backend Execution (`rflow/device.py`):**
-  - Automatic or explicit device selection: `tpu` (`torch_tpu`), `cuda`, `mps`, or `cpu`.
-  - Static batch shapes (`drop_last=True`), `bfloat16` autocast on TPU/CUDA, `torch.compile(..., backend="tpu")` support, vectorized `_foreach_` EMA updates, and persistent DataLoader workers.
-- **Domain-Adaptation-Ready Datasets:**
-  - Supports **SVHN**, **CIFAR-10**, and **MNIST** (resized & 3-channel grayscaled to `3×32×32` to match SVHN dimensionality).
-- **Logging, Plotting & Interactive Demo:**
-  - Periodic terminal step/epoch logging, CSV metric logs (`metrics.csv`, `step_metrics.csv`), automatic `matplotlib` loss/throughput plots (`scripts/plot.py`), NFE comparison grids (`scripts/sample.py`), and a Gradio web UI (`scripts/app.py`).
+[Get started](#quickstart) · [Launch the visualizer](#interactive-visualizer) · [Explore the math](article.md) · [Browse the glossary](GLOSSARY.md)
 
-New to Rectified Flow? See [GLOSSARY.md](GLOSSARY.md) for concise definitions of key terms (`1-RF`, `2-RF / Reflow`, `NFE`, `CFG`, `Euler`/`Heun`, `EMA`).
+## What’s inside
 
----
+- **Conditional image generation:** train on SVHN, MNIST, and CIFAR-10 at `3×32×32`; use Classifier-Free Guidance and interpolate between labels in the visualizer.
+- **Unconditional latent generation:** train on LSUN Bedroom images encoded to `4×32×32` Stable Diffusion VAE latents, then decode samples to `256×256`.
+- **Rectified Flow methods:** compare 1-RF and 2-RF (Reflow), logit-normal or uniform timestep sampling, and deterministic Euler or Heun ODE solvers.
+- **Hardware paths:** run on Apple Silicon MPS, CUDA, CPU, or TPU through `torch_tpu`, with static-shape training and optional compilation.
+- **Visual tools:** inspect training curves and NFE comparisons, explore four Gradio tabs, or try the separate one-step InstaFlow text-to-image notebook.
 
-## Architecture & Visual Results
+## Quickstart
 
-<p align="center">
-  <img src="images/time_unet.png" alt="TimeUNet Architecture" width="85%" />
-</p>
-
-| SVHN Training (`configs/svhn_mps.yaml`) | MNIST Training (`configs/mnist_mps.yaml`) |
-|---|---|
-| ![SVHN Loss Curve](images/svhn_mps_loss.png) | ![MNIST Loss Curve](images/mnist_mps_loss.png) |
-| ![SVHN Epoch Progression](images/svhn_mps_epochs.gif) | ![MNIST NFE Progression](images/mnist_mps_nfe.gif) |
-
-For the mathematical derivations, Reflow theory, and TorchTPU notes, see [article.md](article.md) and [docs/rectified_flow_tta_survey.md](docs/rectified_flow_tta_survey.md).
-
----
-
-## Repository Structure
-
-```text
-tiny-rflow/
-├── rflow/
-│   ├── __init__.py
-│   ├── device.py          # Unified CPU / MPS / CUDA / TorchTPU device, dtype & compile helpers
-│   ├── flow.py            # Rectified Flow loss, CFG velocity, Euler/Heun ODE & Reflow pairs
-│   ├── model.py           # Compact static-shape TimeUNet (3x32x32)
-│   └── plotting.py        # Training loss & throughput curve plotting helpers
-├── configs/
-│   ├── svhn_mps.yaml      # SVHN on local Apple Silicon MPS (fp32)
-│   ├── svhn_tpu.yaml      # SVHN on Google Cloud / Colab TPU (bf16 + torch.compile)
-│   ├── mnist_mps.yaml     # MNIST (3x32x32) on local Apple Silicon MPS (fp32)
-│   ├── mnist_tpu.yaml     # MNIST (3x32x32) on Google Cloud / Colab TPU (bf16 + torch.compile)
-│   ├── mnist_gpu.yaml     # MNIST (3x32x32) on Colab / CUDA GPU (bf16)
-│   ├── cifar10_mps.yaml   # CIFAR-10 on local Apple Silicon MPS (fp32)
-│   └── cifar10_tpu.yaml   # CIFAR-10 on Google Cloud / Colab TPU (bf16 + torch.compile)
-├── scripts/
-│   ├── train.py           # Main training & 2-RF Reflow entrypoint
-│   ├── sample.py          # Conditional NFE comparison grid generator
-│   ├── plot.py            # Plot training loss & throughput from metrics.csv
-│   ├── app.py             # Interactive Gradio image generation app
-│   ├── prepare_data.py    # Download & verify SVHN, MNIST, or CIFAR-10 datasets
-│   ├── run_cloud_tpu.sh   # Run SVHN & MNIST training + sampling on a Cloud TPU VM
-│   ├── run_colab_tpu.sh   # Run training on Colab TPU/GPU via `colab` CLI & download artefacts on finish
-│   └── run_parallel.sh    # Launch Colab TPU in background + local MPS in foreground
-├── notebooks/
-│   └── instaflow_text_to_image.ipynb  # 1-step text-to-image Colab demo (InstaFlow 0.9B)
-├── GLOSSARY.md            # Domain glossary (1-RF, 2-RF, NFE, CFG, EMA, etc.)
-├── article.md             # Deep-dive article on Rectified Flow & TorchTPU
-├── docs/                  # Literature & research notes
-├── images/                # Figures, training curves & animations
-└── requirements.txt
-```
-
----
-
-## Installation
+Use `torch-env` for local runs or `torch-tpu` on a TPU VM. Install the project dependencies in the selected environment:
 
 ```bash
 git clone https://github.com/ghif/tiny-rflow.git
 cd tiny-rflow
+conda activate torch-env
 pip install -r requirements.txt
 ```
 
-Optional extras:
-- **Gradio demo (`scripts/app.py`):** included in `requirements.txt` (`gradio>=4.0.0`)
-- **Google Cloud TPU (`torch_tpu`):**
-  ```bash
-  pip install torch_tpu --extra-index-url https://download.pytorch.org/whl/cpu
-  ```
-
----
-
-## Quickstart
-
-### 0. 1-Minute Smoke Test (No Dataset Download)
-
-Verify your Python environment and hardware (`--device auto` & `--dtype auto`) right away using synthetic tensors:
+Run a short offline smoke test (no dataset download):
 
 ```bash
 python scripts/train.py --synthetic --epochs 1 --max-steps 20 --log-every 5
 ```
 
-This writes a test checkpoint, sample grid, CSV logs, and `loss_curve.png` under `outputs/cifar10/`.
-
-### 1. Prepare Datasets
-
-Download and verify SVHN, MNIST (transformed to `3×32×32`), or CIFAR-10 into `./data` (or let `scripts/train.py` download automatically):
+Train a dataset model on Apple Silicon:
 
 ```bash
-python scripts/prepare_data.py --dataset svhn --data-dir ./data
-python scripts/prepare_data.py --dataset mnist --data-dir ./data
-python scripts/prepare_data.py --dataset cifar10 --data-dir ./data
+python scripts/train.py --config configs/svhn_mps.yaml
 ```
 
-### 2. Train Locally (Apple Silicon MPS / CUDA / CPU)
+The trainer downloads SVHN, MNIST, or CIFAR-10 when needed. Checkpoints, sample grids, CSV metrics, and loss curves are written under `outputs/`.
+
+## Train and sample
+
+Run the same training entry point with a config for your device:
 
 ```bash
-# SVHN on MPS
-python scripts/train.py --config configs/svhn_mps.yaml
-
-# MNIST (3x32x32) on MPS
+# Local Apple Silicon
 python scripts/train.py --config configs/mnist_mps.yaml
 
-# CIFAR-10 on MPS
-python scripts/train.py --config configs/cifar10_mps.yaml
+# CUDA GPU
+python scripts/train.py --config configs/mnist_gpu.yaml
 
-# Or run on any detected device (CUDA / MPS / CPU) with auto precision:
-python scripts/train.py --dataset mnist --epochs 20
+# TPU VM (activate torch-tpu and install torch_tpu first)
+python scripts/train.py --config configs/svhn_tpu.yaml
 ```
 
-Training prints step/epoch progress, saves checkpoints (`ckpt_1rf.pt`), sample grids (`samples_epoch_*.png`), CSV logs (`metrics.csv`, `step_metrics.csv`), and `loss_curve.png` under `outputs/`.
+For Colab, `scripts/run_colab_tpu.sh` launches a configured TPU or GPU run and can download its artifacts when it finishes. For a Cloud TPU VM, see `scripts/run_cloud_tpu.sh`.
 
-### 3. Train on Google Colab (TPU or GPU via `colab` CLI)
-
-```bash
-# Run SVHN on Colab TPU (v5e1) in background and download all artefacts on completion
-bash scripts/run_colab_tpu.sh --bg
-
-# Run MNIST on Colab TPU
-COLAB_CONFIG=configs/mnist_tpu.yaml COLAB_SESSION=rflow-mnist-tpu bash scripts/run_colab_tpu.sh --bg
-
-# Run CIFAR-10 on Colab TPU
-COLAB_CONFIG=configs/cifar10_tpu.yaml COLAB_SESSION=rflow-cifar10-tpu bash scripts/run_colab_tpu.sh --bg
-
-# Run MNIST on Colab GPU (e.g., L4 or T4)
-COLAB_GPU=L4 COLAB_CONFIG=configs/mnist_gpu.yaml COLAB_SESSION=rflow-mnist-l4 bash scripts/run_colab_tpu.sh --bg
-```
-
-To run Colab TPU in the background while running local MPS in the foreground:
-
-```bash
-bash scripts/run_parallel.sh
-```
-
-### 3b. Train SVHN & MNIST on Google Cloud TPU VM
-
-On a GCP Cloud TPU VM (`v5e1` / `v6e1`), run both SVHN and MNIST training followed by NFE comparison sampling:
-
-```bash
-# Run in foreground
-bash scripts/run_cloud_tpu.sh
-
-# Or run detached in background (logs to logs/cloud_tpu.log)
-bash scripts/run_cloud_tpu.sh --bg
-```
-
-### 4. Sample & Compare NFE Steps
+Compare sampling step counts from a checkpoint:
 
 ```bash
 python scripts/sample.py \
   --checkpoint outputs/svhn_mps/svhn/ckpt_1rf.pt \
-  --device auto \
-  --dtype auto \
+  --steps 1 4 10 25 \
   --method euler \
-  --steps 1 4 10 25 50 \
   --cfg-scale 2.0 \
-  --out outputs/svhn_mps/svhn/nfe_comparison.png
+  --out outputs/svhn_nfe_comparison.png
 ```
 
-### 5. Re-plot Training Curves
-
-```bash
-python scripts/plot.py --metrics outputs/svhn_mps/svhn/metrics.csv
-```
-
-### 6. 2-Rectified Flow (Reflow) *(Optional)*
-
-Optionally straighten a trained 1-RF model's trajectories for 1–4 step sampling by generating coupled $(X_0, \hat{X}_1, y)$ pairs and fine-tuning into a 2-RF model (Stage 1 `1-RF` alone already samples well in 4–10 steps):
+To train a 2-RF model from a 1-RF checkpoint, add Reflow options:
 
 ```bash
 python scripts/train.py \
@@ -206,17 +85,55 @@ python scripts/train.py \
   --reflow-steps 50
 ```
 
-### 7. Interactive Gradio Demo
+## LSUN Bedroom latent workflow
 
-Launch the 4-tab visualizer (**MNIST**, **SVHN**, **CIFAR-10** with per-label `0–1` interpolation sliders, and **LSUN Bedroom** with `0–1` SLERP latent noise interpolation, defaulting to `mps` on Apple Silicon). Missing local checkpoints are automatically fetched from `gs://rectified-flow/checkpoints` and cached under `outputs/gcs_cache/`:
+The LSUN path uses `diffusers` to encode 256×256 bedrooms into Stable Diffusion VAE latents before training. The encoder also needs `pyarrow` and `huggingface_hub`:
+
+```bash
+pip install pyarrow huggingface_hub
+python scripts/prepare_lsun_latents.py \
+  --out ./data/lsun_bedroom_latents_256.pt \
+  --max-samples 100000
+```
+
+Then train on a TPU using the supplied config (override the latent path for your machine):
+
+```bash
+conda activate torch-tpu
+pip install torch_tpu --extra-index-url https://download.pytorch.org/whl/cpu
+python scripts/train.py \
+  --config configs/lsun_bedroom_tpu.yaml \
+  --latent-path ./data/lsun_bedroom_latents_256.pt
+```
+
+The config uses the `stabilityai/sd-vae-ft-mse` decoder. Update `latent_path` and device settings in the config if your TPU data path differs.
+
+## Interactive visualizer
+
+Launch the four-tab Gradio app:
 
 ```bash
 python scripts/app.py
-
-# Or override any dataset checkpoint explicitly
-python scripts/app.py --lsun-ckpt outputs/gcs_cache/lsun_bedroom/ckpt_2rf.pt
 ```
 
-### 8. Bonus: 1-Step Text-to-Image with InstaFlow (Colab)
+- **MNIST, SVHN, and CIFAR-10:** adjust class-label sliders to blend class conditioning.
+- **LSUN Bedroom:** use SLERP to morph between two latent noise seeds; choose the ODE solver and sampling step count.
 
-See [notebooks/instaflow_text_to_image.ipynb](notebooks/instaflow_text_to_image.ipynb) for a self-contained Google Colab demo running **InstaFlow (`XCLiu/instaflow_0_9B_from_sd_1_5`)** — a 1-step text-to-image Rectified Flow model distilled from Stable Diffusion 1.5.
+The app prefers local checkpoints and can fetch missing checkpoints from `gs://rectified-flow/checkpoints`. On Apple Silicon it defaults to MPS. For manual checkpoint selection, use `--mnist-ckpt`, `--svhn-ckpt`, `--cifar10-ckpt`, or `--lsun-ckpt`.
+
+## More to explore
+
+- [Rectified Flow from first principles](article.md) — derivations, algorithms, Reflow, TorchTPU notes, and implementation details.
+- [InstaFlow one-step text-to-image notebook](notebooks/instaflow_text_to_image.ipynb) — a self-contained Google Colab demo using `XCLiu/instaflow_0_9B_from_sd_1_5`.
+- [Glossary](GLOSSARY.md) — 1-RF, 2-RF, NFE, CFG, SLERP, and other project terms.
+- [TTA literature survey](docs/rectified_flow_tta_survey.md) — research notes on test-time adaptation with Rectified Flow.
+
+## Project map
+
+| Path | Purpose |
+|---|---|
+| `rflow/` | Rectified Flow objectives, samplers, model, device helpers, and plotting |
+| `configs/` | MPS, CUDA, and TPU training configs, including LSUN Bedroom |
+| `scripts/` | Training, sampling, dataset preparation, plotting, and demo entry points |
+| `notebooks/` | One-step InstaFlow text-to-image Colab notebook |
+| `images/` | Generated samples, training curves, and visual comparisons |
