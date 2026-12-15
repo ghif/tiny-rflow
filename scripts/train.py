@@ -41,6 +41,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--dtype", type=str, default="auto", help="auto | bf16 | fp32")
     p.add_argument("--compile", action="store_true", help="Enable torch.compile (backend='tpu' on TPU)")
     p.add_argument("--in-channels", type=int, default=3)
+    p.add_argument("--image-size", type=int, default=32)
     p.add_argument("--base-channels", type=int, default=64)
     p.add_argument("--num-classes", type=int, default=10)
     p.add_argument("--epochs", type=int, default=50)
@@ -83,7 +84,7 @@ def build_dataloader(args: argparse.Namespace, device: torch.device) -> DataLoad
             if args.num_classes > 0
             else torch.zeros(n, dtype=torch.long)
         )
-        ds = TensorDataset(torch.randn(n, args.in_channels, 32, 32), labels)
+        ds = TensorDataset(torch.randn(n, args.in_channels, args.image_size, args.image_size), labels)
         return DataLoader(ds, batch_size=args.batch_size, shuffle=True, drop_last=True)
 
     if args.latent_path is not None:
@@ -176,6 +177,7 @@ def save_sample_grid(
     dtype: torch.dtype,
     steps: int,
     in_channels: int,
+    image_size: int,
     num_classes: int,
     cfg_scale: float,
     seed: int = 0,
@@ -195,7 +197,7 @@ def save_sample_grid(
         nrow = 8
         y = None
         eff_cfg = 1.0
-    z0 = torch.randn(n_samples, in_channels, 32, 32, generator=gen).to(
+    z0 = torch.randn(n_samples, in_channels, image_size, image_size, generator=gen).to(
         device=device, dtype=dtype if device.type == "tpu" else torch.float32
     )
     with autocast_context(device, dtype):
@@ -247,7 +249,7 @@ def main() -> None:
             num_samples=args.reflow_pairs,
             batch_size=args.batch_size,
             num_classes=args.num_classes,
-            image_shape=(args.in_channels, 32, 32),
+            image_shape=(args.in_channels, args.image_size, args.image_size),
             steps=args.reflow_steps,
             method="heun",
             cfg_scale=args.cfg_scale,
@@ -384,6 +386,7 @@ def main() -> None:
                 dtype,
                 steps=args.sample_steps,
                 in_channels=args.in_channels,
+                image_size=args.image_size,
                 num_classes=args.num_classes,
                 cfg_scale=args.cfg_scale,
                 seed=args.seed,
