@@ -1,0 +1,27 @@
+# Google Cloud TPU VM (TorchTPU) training configuration for Unconditional 1-RF on ChestMNIST (1x64x64)
+dataset: chestmnist
+data_dir: ./data
+out_dir: ./outputs/chestmnist_tpu
+
+device: tpu
+dtype: fp32
+compile: true
+
+in_channels: 1
+image_size: 64
+base_channels: 64
+num_classes: 0
+epochs: 50
+batch_size: 128
+lr: 2.0e-4
+ema_decay: 0.999
+
+t_sampling: logit_normal
+cond_drop_prob: 0.0
+cfg_scale: 1.0
+
+num_workers: 4
+log_every: 100
+sample_every: 5
+sample_steps: 20
+seed: 42
