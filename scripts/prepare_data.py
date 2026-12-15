@@ -69,10 +69,39 @@ def prepare_cifar10(data_dir: Path, splits: list[str]) -> None:
         )
 
 
+def prepare_chestmnist(data_dir: Path, splits: list[str], image_size: int = 64) -> None:
+    """Ensure ChestMNIST npz exists in data_dir, downloading only if missing."""
+    from medmnist import ChestMNIST
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    tf = transforms.ToTensor()
+    npz_path = data_dir / f"chestmnist_{image_size}.npz"
+    already_exists = npz_path.exists()
+    for split in splits:
+        if split == "extra":
+            continue
+        status = "found" if already_exists else "downloading"
+        print(f"[ChestMNIST:{split}] {status} in {data_dir} ...", flush=True)
+        ds = ChestMNIST(
+            root=str(data_dir),
+            split=split,
+            size=image_size,
+            download=not already_exists,
+            transform=tf,
+        )
+        already_exists = True
+        img, label = ds[0]
+        print(
+            f"[ChestMNIST:{split}] ready | samples={len(ds)} | shape={tuple(img.shape)} | label_shape={tuple(label.shape)}",
+            flush=True,
+        )
+
+
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Prepare SVHN, MNIST, or CIFAR-10 dataset")
-    p.add_argument("--dataset", choices=["svhn", "mnist", "cifar10"], default="svhn")
+    p = argparse.ArgumentParser(description="Prepare SVHN, MNIST, CIFAR-10, or ChestMNIST dataset")
+    p.add_argument("--dataset", choices=["svhn", "mnist", "cifar10", "chestmnist"], default="svhn")
     p.add_argument("--data-dir", type=str, default="./data")
+    p.add_argument("--image-size", type=int, default=64)
     p.add_argument("--splits", nargs="+", default=["train", "test"], choices=["train", "test", "extra"])
     return p.parse_args()
 
@@ -83,6 +112,8 @@ def main() -> None:
         prepare_svhn(Path(args.data_dir), args.splits)
     elif args.dataset == "mnist":
         prepare_mnist(Path(args.data_dir), args.splits)
+    elif args.dataset == "chestmnist":
+        prepare_chestmnist(Path(args.data_dir), args.splits, image_size=args.image_size)
     else:
         prepare_cifar10(Path(args.data_dir), args.splits)
 

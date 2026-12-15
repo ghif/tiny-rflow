@@ -69,3 +69,16 @@ def test_build_dataloader_chestmnist_64(tmp_path: Path, monkeypatch) -> None:
     x, y = next(iter(loader))
     assert x.shape == (8, 1, 64, 64)
     assert x.min() >= -1.0 and x.max() <= 1.0
+
+
+def test_chestmnist_tpu_config_parses(monkeypatch) -> None:
+    from scripts.train import parse_args
+
+    monkeypatch.setattr(sys, "argv", ["train.py", "--config", "configs/chestmnist_tpu.yaml"])
+    args = parse_args()
+    assert args.dataset == "chestmnist"
+    assert args.device == "tpu"
+    assert args.compile is True
+    assert args.in_channels == 1
+    assert args.image_size == 64
+    assert args.num_classes == 0
