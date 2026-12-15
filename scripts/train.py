@@ -103,26 +103,44 @@ def build_dataloader(args: argparse.Namespace, device: torch.device) -> DataLoad
             prefetch_factor=(2 if args.num_workers > 0 else None),
         )
 
-    tf_ops = []
-    if args.dataset == "cifar10":
-        tf_ops.append(transforms.RandomHorizontalFlip())
-    elif args.dataset == "mnist":
-        # Match SVHN dimensionality (3x32x32) for domain adaptation / TTA compatibility.
-        tf_ops.extend([
-            transforms.Resize((32, 32)),
-            transforms.Grayscale(num_output_channels=3),
+    if args.dataset == "chestmnist":
+        from medmnist import ChestMNIST
+
+        Path(args.data_dir).mkdir(parents=True, exist_ok=True)
+        norm_mean = (0.5,) * args.in_channels
+        norm_std = (0.5,) * args.in_channels
+        tf = transforms.Compose([
+            transforms.ToTensor(),
+            transforms.Normalize(norm_mean, norm_std),
         ])
-    tf_ops.extend([
-        transforms.ToTensor(),
-        transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
-    ])
-    tf = transforms.Compose(tf_ops)
-    if args.dataset == "svhn":
-        ds = datasets.SVHN(root=args.data_dir, split="train", download=True, transform=tf)
-    elif args.dataset == "mnist":
-        ds = datasets.MNIST(root=args.data_dir, train=True, download=True, transform=tf)
+        ds = ChestMNIST(
+            root=args.data_dir,
+            split="train",
+            size=args.image_size,
+            download=True,
+            transform=tf,
+        )
     else:
-        ds = datasets.CIFAR10(root=args.data_dir, train=True, download=True, transform=tf)
+        tf_ops = []
+        if args.dataset == "cifar10":
+            tf_ops.append(transforms.RandomHorizontalFlip())
+        elif args.dataset == "mnist":
+            # Match SVHN dimensionality (3x32x32) for domain adaptation / TTA compatibility.
+            tf_ops.extend([
+                transforms.Resize((32, 32)),
+                transforms.Grayscale(num_output_channels=3),
+            ])
+        tf_ops.extend([
+            transforms.ToTensor(),
+            transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
+        ])
+        tf = transforms.Compose(tf_ops)
+        if args.dataset == "svhn":
+            ds = datasets.SVHN(root=args.data_dir, split="train", download=True, transform=tf)
+        elif args.dataset == "mnist":
+            ds = datasets.MNIST(root=args.data_dir, train=True, download=True, transform=tf)
+        else:
+            ds = datasets.CIFAR10(root=args.data_dir, train=True, download=True, transform=tf)
 
     # drop_last=True keeps batch shapes static, avoiding XLA/TorchTPU recompilation.
     return DataLoader(

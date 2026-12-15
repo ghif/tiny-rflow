@@ -31,3 +31,41 @@ def test_train_synthetic_1ch_64x64_mps_or_cpu(tmp_path: Path) -> None:
     with Image.open(sample_path) as im:
         # 8x8 grid of 64x64 images -> 512x512 (plus default 2px padding)
         assert im.width > 512 and im.height > 512
+
+
+def test_build_dataloader_chestmnist_64(tmp_path: Path, monkeypatch) -> None:
+    import argparse
+    import numpy as np
+    import torch
+    from medmnist import ChestMNIST
+    from medmnist.info import INFO
+    from scripts.train import build_dataloader
+
+    # Create a tiny valid chestmnist_64.npz fixture so the test doesn't block on Zenodo
+    rng = np.random.default_rng(0)
+    np.savez(
+        tmp_path / "chestmnist_64.npz",
+        train_images=rng.integers(0, 256, size=(16, 64, 64), dtype=np.uint8),
+        train_labels=rng.integers(0, 2, size=(16, 14), dtype=np.uint8),
+        val_images=rng.integers(0, 256, size=(4, 64, 64), dtype=np.uint8),
+        val_labels=rng.integers(0, 2, size=(4, 14), dtype=np.uint8),
+        test_images=rng.integers(0, 256, size=(4, 64, 64), dtype=np.uint8),
+        test_labels=rng.integers(0, 2, size=(4, 14), dtype=np.uint8),
+    )
+    monkeypatch.setattr(ChestMNIST, "download", lambda self: None)
+    monkeypatch.setitem(INFO["chestmnist"]["n_samples"], "train", 16)
+
+    args = argparse.Namespace(
+        synthetic=False,
+        latent_path=None,
+        dataset="chestmnist",
+        data_dir=str(tmp_path),
+        in_channels=1,
+        image_size=64,
+        batch_size=8,
+        num_workers=0,
+    )
+    loader = build_dataloader(args, torch.device("cpu"))
+    x, y = next(iter(loader))
+    assert x.shape == (8, 1, 64, 64)
+    assert x.min() >= -1.0 and x.max() <= 1.0
