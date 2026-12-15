@@ -113,11 +113,12 @@ def build_dataloader(args: argparse.Namespace, device: torch.device) -> DataLoad
             transforms.ToTensor(),
             transforms.Normalize(norm_mean, norm_std),
         ])
+        npz_path = Path(args.data_dir) / f"chestmnist_{args.image_size}.npz"
         ds = ChestMNIST(
             root=args.data_dir,
             split="train",
             size=args.image_size,
-            download=True,
+            download=not npz_path.exists(),
             transform=tf,
         )
     else:
