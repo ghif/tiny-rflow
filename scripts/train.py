@@ -76,7 +76,38 @@ def parse_args() -> argparse.Namespace:
     return p.parse_args()
 
 
-def build_dataloader(args: argparse.Namespace, device: torch.device) -> DataLoader:
+class _TPUResidentChestMNISTLoader:
+    """Iterate shuffled static-shape uint8 batches directly from TPU HBM."""
+
+    def __init__(self, data_dir: str, image_size: int, in_channels: int, batch_size: int, device: torch.device) -> None:
+        import numpy as np
+        from medmnist import ChestMNIST
+
+        Path(data_dir).mkdir(parents=True, exist_ok=True)
+        npz_path = Path(data_dir) / f"chestmnist_{image_size}.npz"
+        if not npz_path.exists():
+            ChestMNIST(root=data_dir, split="train", size=image_size, download=True)
+        with np.load(npz_path) as data:
+            imgs = data["train_images"]  # (N, H, W) uint8
+        t_imgs = torch.from_numpy(np.ascontiguousarray(imgs)).unsqueeze(1)
+        if in_channels != 1:
+            t_imgs = t_imgs.expand(-1, in_channels, -1, -1).contiguous()
+        self.images = t_imgs.to(device=device)
+        self.batch_size = batch_size
+        self.num_batches = self.images.shape[0] // batch_size
+        self.device = device
+
+    def __len__(self) -> int:
+        return self.num_batches
+
+    def __iter__(self):
+        perm = torch.randperm(self.images.shape[0], device="cpu").to(self.device)
+        shuffled = self.images.index_select(0, perm)
+        for i in range(self.num_batches):
+            yield shuffled[i * self.batch_size : (i + 1) * self.batch_size].clone(), None
+
+
+def build_dataloader(args: argparse.Namespace, device: torch.device) -> DataLoader | _TPUResidentChestMNISTLoader:
     if args.synthetic:
         n = max(args.batch_size * 4, 64)
         labels = (
@@ -104,6 +135,14 @@ def build_dataloader(args: argparse.Namespace, device: torch.device) -> DataLoad
         )
 
     if args.dataset == "chestmnist":
+        if device.type == "tpu" and args.num_classes <= 0:
+            return _TPUResidentChestMNISTLoader(
+                data_dir=args.data_dir,
+                image_size=args.image_size,
+                in_channels=args.in_channels,
+                batch_size=args.batch_size,
+                device=device,
+            )
         from medmnist import ChestMNIST
 
         Path(args.data_dir).mkdir(parents=True, exist_ok=True)
@@ -304,7 +343,40 @@ def main() -> None:
         global_step = int(r_ckpt.get("global_step", 0))
         print(f"Resumed from {args.resume} at epoch={start_epoch}, global_step={global_step}")
 
-    train_model = maybe_compile(model, device, args.compile)
+    target_dtype = dtype if device.type == "tpu" else torch.float32
+    cond_drop_prob = 0.0 if args.num_classes <= 0 else args.cond_drop_prob
+    null_class = max(args.num_classes, 0)
+
+    if args.compile and device.type == "tpu":
+        def _loss_step(x1_in: torch.Tensor, y_in: torch.Tensor | None, x0_in: torch.Tensor | None) -> torch.Tensor:
+            if x1_in.dtype == torch.uint8:
+                x1_in = x1_in.to(dtype=target_dtype) * (1.0 / 127.5) - 1.0
+            return rectified_flow_loss(
+                model,
+                x1_in,
+                y=y_in,
+                x0=x0_in,
+                t_sampling=args.t_sampling,
+                cond_drop_prob=cond_drop_prob,
+                null_class=null_class,
+            )
+
+        compiled_loss_step = torch.compile(_loss_step, backend="tpu")
+    else:
+        train_model = maybe_compile(model, device, args.compile)
+
+        def compiled_loss_step(x1_in: torch.Tensor, y_in: torch.Tensor | None, x0_in: torch.Tensor | None) -> torch.Tensor:
+            if x1_in.dtype == torch.uint8:
+                x1_in = x1_in.to(dtype=target_dtype) * (1.0 / 127.5) - 1.0
+            return rectified_flow_loss(
+                train_model,
+                x1_in,
+                y=y_in,
+                x0=x0_in,
+                t_sampling=args.t_sampling,
+                cond_drop_prob=cond_drop_prob,
+                null_class=null_class,
+            )
 
     metrics_csv = out_dir / "metrics.csv"
     step_csv = out_dir / "step_metrics.csv"
@@ -328,24 +400,17 @@ def main() -> None:
         for batch in loader:
             if is_reflow:
                 x1, x0, y = batch
-                x0 = x0.to(device=device, dtype=dtype if device.type == "tpu" else torch.float32, non_blocking=True)
+                x0 = x0.to(device=device, dtype=target_dtype, non_blocking=True)
             else:
                 x1, y = batch
                 x0 = None
-            x1 = x1.to(device=device, dtype=dtype if device.type == "tpu" else torch.float32, non_blocking=True)
-            y_in = None if args.num_classes <= 0 else torch.as_tensor(y, device=device, dtype=torch.long)
+            if x1.device.type != device.type:
+                x1 = x1.to(device=device, dtype=target_dtype, non_blocking=True)
+            y_in = None if args.num_classes <= 0 or y is None else torch.as_tensor(y, device=device, dtype=torch.long)
 
             optimizer.zero_grad(set_to_none=True)
             with autocast_context(device, dtype):
-                loss = rectified_flow_loss(
-                    train_model,
-                    x1,
-                    y=y_in,
-                    x0=x0,
-                    t_sampling=args.t_sampling,
-                    cond_drop_prob=0.0 if args.num_classes <= 0 else args.cond_drop_prob,
-                    null_class=max(args.num_classes, 0),
-                )
+                loss = compiled_loss_step(x1, y_in, x0)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model_params, 1.0)
             optimizer.step()
